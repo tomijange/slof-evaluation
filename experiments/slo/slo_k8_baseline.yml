@@ -1,0 +1,201 @@
+# yaml-language-server: $schema=../slof/schema.json
+# The SLOs and metrics of the SLOF thesis (exposé, table 1), without SLO targets, with and without a network delay.
+#
+# SUE: OpenTelemetry Demo (chart 0.42.6) in system-under-evaluation.
+# Suite: the values and locust files are copies in this folder, paths are relative to this file.
+# Prometheus and Kepler are not part of the deployment, run `oxn setup` first.
+# Jaeger keeps traces in memory.
+#
+# Matrix: 2 faults = 2 variants.
+#   - fault: none, the baseline, or 45ms +- 45ms of network delay on the recommendation pod (eth0), the delay of
+#     recommendation_k8_fault.yml, to test that the SLO responses show it.
+#
+# Before the load starts:
+#   - Nothing is changed.
+# During the load:
+#   - The fault for 60m: an empty treatment for none, the delay for delay.
+#
+# Load: Locust inside the cluster, 500 users spawned at 50/s against frontend-proxy, for 70m, in every variant.
+# Responses, by what they measure:
+#   - Performance SLO, latency of frontend HTTP requests: the p95 latency, and the cumulative histogram buckets, so the
+#     share of requests below any bucket edge (5ms ... 10s, 100ms among them) can be computed for any window later.
+#   - Reliability SLO, successful transactions (HTTP 2xx/3xx): the success ratio, and the cumulative requests by status
+#     code for any window later.
+#   - Sustainability: Kepler energy per container and of the whole SUE, cumulative. Carbon is the SUE energy times the
+#     carbon intensity of the grid during the run, outside of oxn, as the cluster has no source for the intensity.
+#   - Supporting: CPU utilization of the SUE as a share of the node's allocatable CPU, CPU cores per component, and
+#     cumulative CPU seconds per component.
+# Both SLOs are recorded twice: as the frontend served the requests (http_server_request_duration_seconds, target sue)
+# and as the users saw them (the metrics of the Locust master, target oxn). Only the users' view counts requests that
+# never reached the frontend, for example while it restarts. Locust runs in its own namespace, so the SUE's CPU and
+# energy do not include it.
+matrix:
+  fault:
+    none:
+      treatment:
+        empty_treatment:
+          action: empty
+          params:
+            duration: 60m
+    delay:
+      treatment:
+        delay_treatment:
+          action: delay
+          params:
+            namespace: system-under-evaluation
+            label_selector: app.kubernetes.io/name
+            label: recommendation
+            delay_time: 45ms
+            delay_jitter: 45ms
+            duration: 60m
+            interface: eth0
+experiment:
+  version: 0.0.1
+  orchestrator: kubernetes
+  deployment:
+    namespaces:
+      - name: system-under-evaluation
+    steps:
+      - helm:
+          release: astronomy-shop
+          chart: opentelemetry-demo
+          repo: https://open-telemetry.github.io/opentelemetry-helm-charts
+          version: 0.42.6
+          namespace: system-under-evaluation
+          values: [values/values_opentelemetry_demo.yaml]
+  services:
+    jaeger:
+      name: jaeger
+      namespace: system-under-evaluation
+    grafana:
+      name: kube-prometheus-grafana
+      namespace: oxn-external-monitoring
+    prometheus:
+      - { name: prometheus, namespace: system-under-evaluation, target: sue }
+      - {
+          name: kube-prometheus-kube-prome-prometheus,
+          namespace: oxn-external-monitoring,
+          target: oxn,
+        }
+  responses:
+    # Performance SLO
+    - slo_latency_frontend_p95:
+        type: metric
+        metric_name: histogram_quantile(0.95, sum by (le) (rate(http_server_request_duration_seconds_bucket{job="opentelemetry-demo/frontend"}[2m])))
+        left_window: 420s
+        right_window: 120s
+        step: 30
+        target: sue
+    - slo_latency_frontend_buckets_absolute:
+        type: metric
+        metric_name: sum by (le) (http_server_request_duration_seconds_bucket{job="opentelemetry-demo/frontend"})
+        left_window: 420s
+        right_window: 120s
+        step: 30
+        target: sue
+    # Reliability SLO
+    - slo_success_frontend_ratio:
+        type: metric
+        metric_name: sum(rate(http_server_request_duration_seconds_count{job="opentelemetry-demo/frontend", http_response_status_code=~"[23].."}[2m])) / sum(rate(http_server_request_duration_seconds_count{job="opentelemetry-demo/frontend"}[2m]))
+        left_window: 420s
+        right_window: 120s
+        step: 30
+        target: sue
+    - slo_requests_frontend_by_status_absolute:
+        type: metric
+        metric_name: sum by (http_response_status_code) (http_server_request_duration_seconds_count{job="opentelemetry-demo/frontend"})
+        left_window: 420s
+        right_window: 120s
+        step: 30
+        target: sue
+    # Performance and reliability SLO as the users saw them, from the Locust master
+    - slo_latency_users_p95:
+        type: metric
+        metric_name: histogram_quantile(0.95, sum by (le) (rate(locust_request_duration_seconds_bucket{job="locust-master"}[2m])))
+        left_window: 420s
+        right_window: 120s
+        step: 30
+        target: oxn
+    - slo_latency_users_buckets_absolute:
+        type: metric
+        metric_name: sum by (le) (locust_request_duration_seconds_bucket{job="locust-master"})
+        left_window: 420s
+        right_window: 120s
+        step: 30
+        target: oxn
+    - slo_success_users_ratio:
+        type: metric
+        metric_name: 1 - sum(rate(locust_request_failures_total{job="locust-master"}[2m])) / sum(rate(locust_requests_total{job="locust-master"}[2m]))
+        left_window: 420s
+        right_window: 120s
+        step: 30
+        target: oxn
+    - slo_requests_users_absolute:
+        type: metric
+        metric_name: sum(locust_requests_total{job="locust-master"})
+        left_window: 420s
+        right_window: 120s
+        step: 30
+        target: oxn
+    - slo_failures_users_absolute:
+        type: metric
+        metric_name: sum(locust_request_failures_total{job="locust-master"})
+        left_window: 420s
+        right_window: 120s
+        step: 30
+        target: oxn
+    # Sustainability
+    - energy_kepler_joules_by_container_absolute:
+        type: metric
+        metric_name: sum by (container_name, container_namespace) (label_replace(kepler_container_cpu_joules_total{zone=~"package|dram"} * on(pod_id) group_left(pod_namespace) group by (pod_id, pod_namespace) (kepler_pod_cpu_joules_total{pod_namespace=~"system-under-evaluation"}), "container_namespace", "$1", "pod_namespace", "(.*)"))
+        left_window: 420s
+        right_window: 120s
+        step: 30
+        target: oxn
+    - energy_kepler_joules_sue_absolute:
+        type: metric
+        metric_name: sum(kepler_pod_cpu_joules_total{zone=~"package|dram", pod_namespace="system-under-evaluation"})
+        left_window: 420s
+        right_window: 120s
+        step: 30
+        target: oxn
+    # Supporting, container!="" leaves out the series of the whole pod, which would count every pod twice
+    - cpu_utilization_sue_ratio:
+        type: metric
+        metric_name: sum(rate(container_cpu_usage_seconds_total{service="kube-prometheus-kube-prome-kubelet", namespace="system-under-evaluation", container!=""}[1m])) / sum(kube_node_status_allocatable{resource="cpu"})
+        left_window: 420s
+        right_window: 120s
+        step: 30
+        target: oxn
+    - cpu_cores_by_component:
+        type: metric
+        metric_name: sum by (label_app_kubernetes_io_name) (rate(container_cpu_usage_seconds_total{service="kube-prometheus-kube-prome-kubelet", namespace="system-under-evaluation", container!=""}[1m]) * on(pod, namespace) group_left(label_app_kubernetes_io_name) kube_pod_labels{namespace="system-under-evaluation"})
+        left_window: 420s
+        right_window: 120s
+        step: 30
+        target: oxn
+    - cpu_seconds_by_component_absolute:
+        type: metric
+        metric_name: sum by (label_app_kubernetes_io_name) (container_cpu_usage_seconds_total{service="kube-prometheus-kube-prome-kubelet", namespace="system-under-evaluation", container!=""} * on(pod, namespace) group_left(label_app_kubernetes_io_name) kube_pod_labels{namespace="system-under-evaluation"})
+        left_window: 420s
+        right_window: 120s
+        step: 30
+        target: oxn
+  treatments:
+    - ${{ fault.treatment }}
+  sue:
+    exclude: [loadgenerator]
+    required:
+      - { namespace: system-under-evaluation, name: prometheus }
+  loadgen:
+    run_time: 70m
+    max_users: 500
+    spawn_rate: 50
+    locust_files:
+      - { path: locust/locust_basic_interaction.py }
+      - { path: locust/locust_otel_demo.py }
+    data_files: [locust/people.json]
+    target:
+      name: frontend-proxy
+      namespace: system-under-evaluation
+      port: 8080

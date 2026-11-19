@@ -1,0 +1,3 @@
+[submodule "slof"]
+	path = slof
+	url = git@github.com:tomijange/slof.git
