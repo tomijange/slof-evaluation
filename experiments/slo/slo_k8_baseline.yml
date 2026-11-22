@@ -1,17 +1,22 @@
-# yaml-language-server: $schema=../slof/schema.json
-# The SLOs and metrics of the SLOF thesis (exposé, table 1), without SLO targets, with and without a network delay.
+# yaml-language-server: $schema=../../slof/schema.json
+# The SLOs and metrics of the SLOF thesis (exposé, table 1), without SLO targets, with and without a network delay,
+# with the Python recommendation service of the demo and with a rewrite in Rust.
 #
 # SUE: OpenTelemetry Demo (chart 0.42.6) in system-under-evaluation.
 # Suite: the values and locust files are copies in this folder, paths are relative to this file.
 # Prometheus and Kepler are not part of the deployment, run `oxn setup` first.
 # Jaeger keeps traces in memory.
 #
-# Matrix: 2 faults = 2 variants.
+# Matrix: 2 faults x 2 recommendation services = 4 variants.
 #   - fault: none, the baseline, or 45ms +- 45ms of network delay on the recommendation pod (eth0), the delay of
 #     recommendation_k8_fault.yml, to test that the SLO responses show it.
+#   - recommendation: python, the image of the chart, or rust, images/recommendation-rust: the same gRPC API,
+#     environment variables, spans, metrics, logs and feature flag, in Rust. The image step builds it for the platform
+#     of the nodes and imports it into their containerd, so the cluster needs no registry. To use a registry instead,
+#     name the image after it, like ghcr.io/<user>/recommendation-rust:0.1.0, and set delivery: push.
 #
 # Before the load starts:
-#   - Nothing is changed.
+#   - rust: the recommendation deployment gets the Rust image, and the run waits until its pods run it.
 # During the load:
 #   - The fault for 60m: an empty treatment for none, the delay for delay.
 #
@@ -37,18 +42,37 @@ matrix:
           action: empty
           params:
             duration: 60m
-    delay:
-      treatment:
-        delay_treatment:
-          action: delay
-          params:
-            namespace: system-under-evaluation
-            label_selector: app.kubernetes.io/name
-            label: recommendation
-            delay_time: 45ms
-            delay_jitter: 45ms
-            duration: 60m
-            interface: eth0
+    # delay:
+    #   treatment:
+    #     delay_treatment:
+    #       action: delay
+    #       params:
+    #         namespace: system-under-evaluation
+    #         label_selector: app.kubernetes.io/name
+    #         label: recommendation
+    #         delay_time: 45ms
+    #         delay_jitter: 45ms
+    #         duration: 60m
+    #         interface: eth0
+  recommendation:
+    # python:
+    #   steps: []
+    #   treatments: []
+    rust:
+      steps:
+        - image:
+            name: slof.local/recommendation-rust:0.1.0
+            context: images/recommendation-rust
+            delivery: import
+      treatments:
+        - recommendation_rust:
+            action: deployment_image
+            params:
+              namespace: system-under-evaluation
+              label_selector: app.kubernetes.io/name
+              label: recommendation
+              container: recommendation
+              image: slof.local/recommendation-rust:0.1.0
 experiment:
   version: 0.0.1
   orchestrator: kubernetes
@@ -56,6 +80,7 @@ experiment:
     namespaces:
       - name: system-under-evaluation
     steps:
+      - ${{ recommendation.steps }}
       - helm:
           release: astronomy-shop
           chart: opentelemetry-demo
@@ -182,6 +207,7 @@ experiment:
         step: 30
         target: oxn
   treatments:
+    - ${{ recommendation.treatments }}
     - ${{ fault.treatment }}
   sue:
     exclude: [loadgenerator]

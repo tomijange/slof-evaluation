@@ -1,0 +1,34 @@
+# The recommendation service of the OpenTelemetry Demo, rewritten in Rust.
+# Same gRPC API, environment variables and telemetry as src/recommendation of demo 3.1.0.
+
+[package]
+name = "recommendation"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+anyhow = "1.0"
+open-feature = "0.3"
+open-feature-flagd = { version = "0.2.1", default-features = false, features = ["rpc", "in-process"] }
+opentelemetry = "0.32"
+opentelemetry-appender-tracing = "0.32"
+opentelemetry-otlp = { version = "0.32", default-features = false, features = ["grpc-tonic", "trace", "metrics", "logs"] }
+opentelemetry_sdk = "0.32"
+prost = "0.14"
+rand = "0.9"
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+tokio-stream = { version = "0.1", features = ["net"] }
+tonic = "0.14"
+tonic-health = "0.14"
+tonic-prost = "0.14"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+[build-dependencies]
+tonic-prost-build = "0.14"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
