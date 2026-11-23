@@ -20,7 +20,10 @@
 # During the load:
 #   - The fault for 60m: an empty treatment for none, the delay for delay.
 #
-# Load: Locust inside the cluster, 500 users spawned at 50/s against frontend-proxy, for 70m, in every variant.
+# Load: Locust inside the cluster, 500 users spawned at 50/s against frontend-proxy, for 70m, in every variant. 10 of
+# them drive headless Chromium through the shop (OtelDemoBrowserUser), the rest send HTTP requests. Locust runs in the
+# image of images/locust-browser, which adds locust-plugins, Playwright and Chromium to locustio/locust, built and
+# imported into the nodes like the Rust image.
 # Responses, by what they measure:
 #   - Performance SLO, latency of frontend HTTP requests: the p95 latency, and the cumulative histogram buckets, so the
 #     share of requests below any bucket edge (5ms ... 10s, 100ms among them) can be computed for any window later.
@@ -32,7 +35,9 @@
 #     cumulative CPU seconds per component.
 # Both SLOs are recorded twice: as the frontend served the requests (http_server_request_duration_seconds, target sue)
 # and as the users saw them (the metrics of the Locust master, target oxn). Only the users' view counts requests that
-# never reached the frontend, for example while it restarts. Locust runs in its own namespace, so the SUE's CPU and
+# never reached the frontend, for example while it restarts. The frontend's view includes the requests of the browsers.
+# The users' view leaves out the browser tasks (method BROWSER), which take seconds and span many requests, and records
+# them in responses of their own. Locust runs in its own namespace, so the SUE's CPU and
 # energy do not include it.
 matrix:
   fault:
@@ -42,22 +47,10 @@ matrix:
           action: empty
           params:
             duration: 60m
-    # delay:
-    #   treatment:
-    #     delay_treatment:
-    #       action: delay
-    #       params:
-    #         namespace: system-under-evaluation
-    #         label_selector: app.kubernetes.io/name
-    #         label: recommendation
-    #         delay_time: 45ms
-    #         delay_jitter: 45ms
-    #         duration: 60m
-    #         interface: eth0
   recommendation:
-    # python:
-    #   steps: []
-    #   treatments: []
+    python:
+      steps: []
+      treatments: []
     rust:
       steps:
         - image:
@@ -80,6 +73,10 @@ experiment:
     namespaces:
       - name: system-under-evaluation
     steps:
+      - image:
+          name: slof.local/locust-browser:0.1.0
+          context: images/locust-browser
+          delivery: import
       - ${{ recommendation.steps }}
       - helm:
           release: astronomy-shop
@@ -136,35 +133,50 @@ experiment:
     # Performance and reliability SLO as the users saw them, from the Locust master
     - slo_latency_users_p95:
         type: metric
-        metric_name: histogram_quantile(0.95, sum by (le) (rate(locust_request_duration_seconds_bucket{job="locust-master"}[2m])))
+        metric_name: histogram_quantile(0.95, sum by (le) (rate(locust_request_duration_seconds_bucket{job="locust-master", method!="BROWSER"}[2m])))
         left_window: 420s
         right_window: 120s
         step: 30
         target: oxn
     - slo_latency_users_buckets_absolute:
         type: metric
-        metric_name: sum by (le) (locust_request_duration_seconds_bucket{job="locust-master"})
+        metric_name: sum by (le) (locust_request_duration_seconds_bucket{job="locust-master", method!="BROWSER"})
         left_window: 420s
         right_window: 120s
         step: 30
         target: oxn
     - slo_success_users_ratio:
         type: metric
-        metric_name: 1 - sum(rate(locust_request_failures_total{job="locust-master"}[2m])) / sum(rate(locust_requests_total{job="locust-master"}[2m]))
+        metric_name: 1 - sum(rate(locust_request_failures_total{job="locust-master", method!="BROWSER"}[2m])) / sum(rate(locust_requests_total{job="locust-master", method!="BROWSER"}[2m]))
         left_window: 420s
         right_window: 120s
         step: 30
         target: oxn
     - slo_requests_users_absolute:
         type: metric
-        metric_name: sum(locust_requests_total{job="locust-master"})
+        metric_name: sum(locust_requests_total{job="locust-master", method!="BROWSER"})
         left_window: 420s
         right_window: 120s
         step: 30
         target: oxn
     - slo_failures_users_absolute:
         type: metric
-        metric_name: sum(locust_request_failures_total{job="locust-master"})
+        metric_name: sum(locust_request_failures_total{job="locust-master", method!="BROWSER"})
+        left_window: 420s
+        right_window: 120s
+        step: 30
+        target: oxn
+    # The browser users, per task: duration and failures
+    - browser_task_duration_buckets_absolute:
+        type: metric
+        metric_name: sum by (name, le) (locust_request_duration_seconds_bucket{job="locust-master", method="BROWSER"})
+        left_window: 420s
+        right_window: 120s
+        step: 30
+        target: oxn
+    - browser_task_failures_absolute:
+        type: metric
+        metric_name: sum by (name) (locust_request_failures_total{job="locust-master", method="BROWSER"})
         left_window: 420s
         right_window: 120s
         step: 30
@@ -209,11 +221,13 @@ experiment:
   treatments:
     - ${{ recommendation.treatments }}
     - ${{ fault.treatment }}
+
   sue:
     exclude: [loadgenerator]
     required:
       - { namespace: system-under-evaluation, name: prometheus }
   loadgen:
+    image: slof.local/locust-browser:0.1.0
     run_time: 70m
     max_users: 500
     spawn_rate: 50
