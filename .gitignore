@@ -23,3 +23,6 @@ experimentation_logs/*
 output/*
 storage_snapshots/*
 .vscode/
+
+# Electricity Maps data: academic access, not to be redistributed
+experiments/slo/carbon/*.csv

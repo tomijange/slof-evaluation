@@ -1,24 +1,38 @@
 # yaml-language-server: $schema=../../slof/schema.json
-# The SLOs and metrics of the SLOF thesis (exposé, table 1), without SLO targets, with and without a network delay,
-# with the Python recommendation service of the demo and with a rewrite in Rust.
+# The SLOs and metrics of the SLOF thesis (exposé, table 1), without SLO targets, with the Python recommendation
+# service of the demo and with a rewrite in Rust.
 #
 # SUE: OpenTelemetry Demo (chart 0.42.6) in system-under-evaluation.
 # Suite: the values and locust files are copies in this folder, paths are relative to this file.
 # Prometheus and Kepler are not part of the deployment, run `oxn setup` first.
 # Jaeger keeps traces in memory.
 #
-# Matrix: 2 faults x 2 recommendation services = 4 variants.
-#   - fault: none, the baseline, or 45ms +- 45ms of network delay on the recommendation pod (eth0), the delay of
-#     recommendation_k8_fault.yml, to test that the SLO responses show it.
+# Matrix: 2 recommendation services x 4 scalings = 8 variants.
 #   - recommendation: python, the image of the chart, or rust, images/recommendation-rust: the same gRPC API,
 #     environment variables, spans, metrics, logs and feature flag, in Rust. The image step builds it for the platform
 #     of the nodes and imports it into their containerd, so the cluster needs no registry. To use a registry instead,
 #     name the image after it, like ghcr.io/<user>/recommendation-rust:0.1.0, and set delivery: push.
+#   - scaling: static, the shop as the chart runs it (1 replica per service, no CPU limits), or carbon-aware scaling of
+#     its 13 stateless services (ad, cart, checkout, currency, email, frontend, frontend-proxy, image-provider, payment,
+#     product-catalog, quote, recommendation, shipping) along one day of the 2025 carbon intensity of Germany, replayed
+#     over 60m, so one hour of the day takes 2m30s. kafka, astronomy-db, valkey-cart and flagd keep their state and are
+#     not scaled. The intensity is the life cycle one from Electricity Maps, hourly. Their academic access does not
+#     allow redistributing it, so the CSV is not in the repository: download the 2025 hourly export of DE and put it
+#     into carbon/ as snapshots_2026-02-10_DE-2025-hourly.csv. The days:
+#       - carbon_2025-04-04: a typical solar day, about 590 gCO2eq/kWh at night, 181 at noon, 450 in the evening.
+#       - carbon_2025-03-21: the largest daily swing of 2025, 610 at night down to 156 at noon.
+#       - carbon_2025-06-09: a median daily swing, 118 to 319, so it stays in the lower bands.
+#     The bands come from the quartiles of 2025 (229, 340, 450) and apply to every service: below 229, the cleanest
+#     quarter, 3 replicas with 1 CPU each, below 450 2 replicas with 500m, above it 1 replica with 250m. The policy is
+#     evaluated once per hour of the day, and a band stays at least 5m (two hours of the day). A band change scales
+#     and resizes all services at once, and changing the CPU limit rolls their pods.
 #
 # Before the load starts:
 #   - rust: the recommendation deployment gets the Rust image, and the run waits until its pods run it.
-# During the load:
-#   - The fault for 60m: an empty treatment for none, the delay for delay.
+# During the load, for 60m:
+#   - static: an empty treatment observes the SUE, as the baseline.
+#   - carbon_*: carbon_autoscale replays the day, and gives the services their replicas and resources back at the end.
+#     It stores its decisions per service, with the intensity of every hour, as treatment_carbon_scaling.
 #
 # Load: Locust inside the cluster, 500 users spawned at 50/s against frontend-proxy, for 70m, in every variant. 10 of
 # them drive headless Chromium through the shop (OtelDemoBrowserUser), the rest send HTTP requests. Locust runs in the
@@ -30,7 +44,8 @@
 #   - Reliability SLO, successful transactions (HTTP 2xx/3xx): the success ratio, and the cumulative requests by status
 #     code for any window later.
 #   - Sustainability: Kepler energy per container and of the whole SUE, cumulative. Carbon is the SUE energy times the
-#     carbon intensity of the grid during the run, outside of oxn, as the cluster has no source for the intensity.
+#     carbon intensity of the replayed day, outside of oxn, from the intensity in treatment_carbon_scaling. For the
+#     static runs, multiply by the curve of the day to compare with.
 #   - Supporting: CPU utilization of the SUE as a share of the node's allocatable CPU, CPU cores per component, and
 #     cumulative CPU seconds per component.
 # Both SLOs are recorded twice: as the frontend served the requests (http_server_request_duration_seconds, target sue)
@@ -40,12 +55,6 @@
 # them in responses of their own. Locust runs in its own namespace, so the SUE's CPU and
 # energy do not include it.
 matrix:
-  fault:
-    none:
-      treatment:
-        empty_treatment:
-          action: empty
-          duration: 60m
   recommendation:
     python:
       steps: []
@@ -66,6 +75,70 @@ matrix:
               label: recommendation
               container: recommendation
               image: slof.local/recommendation-rust:0.1.0
+  scaling:
+    static:
+      treatment:
+        empty_treatment:
+          action: empty
+          duration: 60m
+    carbon_2025-04-04:
+      treatment:
+        carbon_scaling:
+          action: carbon_autoscale
+          duration: 60m
+          params: &carbon_scaling
+            namespace: system-under-evaluation
+            label_selector: app.kubernetes.io/name
+            targets:
+              - { label: ad }
+              - { label: cart }
+              - { label: checkout }
+              - { label: currency }
+              - { label: email }
+              - { label: frontend }
+              - { label: frontend-proxy }
+              - { label: image-provider }
+              - { label: payment }
+              - { label: product-catalog }
+              - { label: quote }
+              - { label: recommendation }
+              - { label: shipping }
+            intensity:
+              file: carbon/snapshots_2026-02-10_DE-2025-hourly.csv
+              value_column: "Carbon intensity gCO₂eq/kWh (Life cycle)"
+              start: "2025-04-04T00:00:00Z"
+              length: 24h
+            replay_over: 60m
+            evaluate_every: 2m30s
+            min_hold: 5m
+            policy:
+              - { below: 229, replicas: 3, limits: { cpu: "1" } }
+              - { below: 450, replicas: 2, limits: { cpu: 500m } }
+              - { replicas: 1, limits: { cpu: 250m } }
+    carbon_2025-03-21:
+      treatment:
+        carbon_scaling:
+          action: carbon_autoscale
+          duration: 60m
+          params:
+            <<: *carbon_scaling
+            intensity:
+              file: carbon/snapshots_2026-02-10_DE-2025-hourly.csv
+              value_column: "Carbon intensity gCO₂eq/kWh (Life cycle)"
+              start: "2025-03-21T00:00:00Z"
+              length: 24h
+    carbon_2025-06-09:
+      treatment:
+        carbon_scaling:
+          action: carbon_autoscale
+          duration: 60m
+          params:
+            <<: *carbon_scaling
+            intensity:
+              file: carbon/snapshots_2026-02-10_DE-2025-hourly.csv
+              value_column: "Carbon intensity gCO₂eq/kWh (Life cycle)"
+              start: "2025-06-09T00:00:00Z"
+              length: 24h
 experiment:
   version: 0.0.1
   orchestrator: kubernetes
@@ -94,11 +167,7 @@ experiment:
       namespace: oxn-external-monitoring
     prometheus:
       - { name: prometheus, namespace: system-under-evaluation, target: sue }
-      - {
-          name: kube-prometheus-kube-prome-prometheus,
-          namespace: oxn-external-monitoring,
-          target: oxn,
-        }
+      - { name: kube-prometheus-kube-prome-prometheus, namespace: oxn-external-monitoring, target: oxn }
   responses:
     # Performance SLO
     - slo_latency_frontend_p95:
@@ -220,7 +289,7 @@ experiment:
         target: oxn
   treatments:
     - ${{ recommendation.treatments }}
-    - ${{ fault.treatment }}
+    - ${{ scaling.treatment }}
 
   sue:
     exclude: [loadgenerator]
