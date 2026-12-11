@@ -45,8 +45,7 @@ matrix:
       treatment:
         empty_treatment:
           action: empty
-          params:
-            duration: 60m
+          duration: 60m
   recommendation:
     python:
       steps: []
@@ -60,6 +59,7 @@ matrix:
       treatments:
         - recommendation_rust:
             action: deployment_image
+            stage: setup
             params:
               namespace: system-under-evaluation
               label_selector: app.kubernetes.io/name
