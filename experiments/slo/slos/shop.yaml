@@ -1,0 +1,219 @@
+# OpenSLO v1 SLOs of the shop, the performance and reliability SLOs of the SLOF thesis (exposé, table 1).
+# slo_k8_baseline.yml references this file. oxn records every query of the SLIs as a response named
+# sli:<sli>:<role> and stores this file with the experiment, so slof evaluate can read both after the run.
+#
+# Every SLO exists twice: as the users saw the requests (the Locust master, target oxn) and as the frontend served
+# them (http_server_request_duration_seconds, target sue). Only the users' view counts requests that never reached
+# the frontend, for example while it restarts. The frontend's view includes the requests of the browser users. The
+# users' view leaves out the browser tasks (method BROWSER), which take seconds and span many requests.
+#
+# The users' view is the primary one. The frontend pushes its metrics over OTLP every 60s, a default of the
+# PeriodicExportingMetricReader its Instrumentation.js builds, which OTEL_METRIC_EXPORT_INTERVAL does not change.
+# Every frontend pod has series of its own, but a pod that lives less than about 2m has fewer than two samples, so
+# rate(...[2m]) and the p95 of the frontend have no value while pods come and go, and the requests of a pod's last
+# minute before it stops are never exported. In experiment 1 (time factor 10), where every band change rolled the
+# frontend, the frontend's p95 had a value at 2-7 of 11 steps. The counters of the ratio SLIs drop when a pod goes
+# away, and slof evaluate leaves the step across a drop to the rate around it.
+#
+# The objectives are starting points, not commitments: slof evaluate reports which variants met them, and derives
+# the tightest objectives each variant met as optimized SLOs.
+apiVersion: openslo/v1
+kind: Service
+metadata: { name: astronomy-shop, displayName: Astronomy shop }
+spec: { description: The OpenTelemetry Demo in system-under-evaluation }
+---
+apiVersion: openslo/v1
+kind: DataSource
+metadata: { name: oxn-prometheus }
+spec:
+  description: The Prometheus of oxn setup, which scrapes the Locust master, Kepler and the kubelets
+  type: Prometheus
+  connectionDetails: { target: oxn }
+---
+apiVersion: openslo/v1
+kind: DataSource
+metadata: { name: sue-prometheus }
+spec:
+  description: The Prometheus of the demo, which receives the metrics of its services
+  type: Prometheus
+  connectionDetails: { target: sue }
+# --- SLIs, as the users saw the requests ---
+---
+apiVersion: openslo/v1
+kind: SLI
+metadata: { name: users-success }
+spec:
+  description: Requests of the HTTP users that did not fail
+  ratioMetric:
+    counter: true
+    bad:
+      metricSource:
+        metricSourceRef: oxn-prometheus
+        spec: { query: 'sum(locust_request_failures_total{job="locust-master", method!="BROWSER"})' }
+    total:
+      metricSource:
+        metricSourceRef: oxn-prometheus
+        spec: { query: 'sum(locust_requests_total{job="locust-master", method!="BROWSER"})' }
+---
+apiVersion: openslo/v1
+kind: SLI
+metadata: { name: users-below-100ms }
+spec:
+  description: Requests of the HTTP users that took at most 100 ms
+  ratioMetric:
+    counter: true
+    good:
+      metricSource:
+        metricSourceRef: oxn-prometheus
+        spec:
+          query: 'sum(locust_request_duration_seconds_bucket{job="locust-master", method!="BROWSER", le="0.1"})'
+    total:
+      metricSource:
+        metricSourceRef: oxn-prometheus
+        spec:
+          query: 'sum(locust_request_duration_seconds_bucket{job="locust-master", method!="BROWSER", le="+Inf"})'
+---
+apiVersion: openslo/v1
+kind: SLI
+metadata: { name: users-latency-p95 }
+spec:
+  description: p95 latency of the requests of the HTTP users over 2m, in seconds
+  thresholdMetric:
+    metricSource:
+      metricSourceRef: oxn-prometheus
+      spec:
+        query: >-
+          histogram_quantile(0.95, sum by (le)
+          (rate(locust_request_duration_seconds_bucket{job="locust-master", method!="BROWSER"}[2m])))
+# --- SLIs, as the frontend served the requests ---
+---
+apiVersion: openslo/v1
+kind: SLI
+metadata: { name: frontend-success }
+spec:
+  description: Requests the frontend answered with HTTP 2xx or 3xx
+  ratioMetric:
+    counter: true
+    good:
+      metricSource:
+        metricSourceRef: sue-prometheus
+        spec:
+          query: >-
+            sum(http_server_request_duration_seconds_count{job="opentelemetry-demo/frontend",
+            http_response_status_code=~"[23].."})
+    total:
+      metricSource:
+        metricSourceRef: sue-prometheus
+        spec: { query: 'sum(http_server_request_duration_seconds_count{job="opentelemetry-demo/frontend"})' }
+---
+apiVersion: openslo/v1
+kind: SLI
+metadata: { name: frontend-below-100ms }
+spec:
+  description: Requests the frontend served in at most 100 ms
+  ratioMetric:
+    counter: true
+    good:
+      metricSource:
+        metricSourceRef: sue-prometheus
+        spec: { query: 'sum(http_server_request_duration_seconds_bucket{job="opentelemetry-demo/frontend", le="0.1"})' }
+    total:
+      metricSource:
+        metricSourceRef: sue-prometheus
+        spec: { query: 'sum(http_server_request_duration_seconds_bucket{job="opentelemetry-demo/frontend", le="+Inf"})' }
+---
+apiVersion: openslo/v1
+kind: SLI
+metadata: { name: frontend-latency-p95 }
+spec:
+  description: p95 latency of the requests the frontend served over 2m, in seconds
+  thresholdMetric:
+    metricSource:
+      metricSourceRef: sue-prometheus
+      spec:
+        query: >-
+          histogram_quantile(0.95, sum by (le)
+          (rate(http_server_request_duration_seconds_bucket{job="opentelemetry-demo/frontend"}[2m])))
+# --- SLOs ---
+---
+apiVersion: openslo/v1
+kind: SLO
+metadata: { name: users-availability, displayName: Availability as the users saw it }
+spec:
+  service: astronomy-shop
+  indicatorRef: users-success
+  budgetingMethod: Occurrences
+  timeWindow:
+    - { duration: 28d, isRolling: true }
+  objectives:
+    - { displayName: requests succeed, target: 0.999 }
+---
+apiVersion: openslo/v1
+kind: SLO
+metadata: { name: users-latency, displayName: Latency as the users saw it }
+spec:
+  service: astronomy-shop
+  indicatorRef: users-below-100ms
+  budgetingMethod: Occurrences
+  timeWindow:
+    - { duration: 28d, isRolling: true }
+  objectives:
+    - { displayName: requests take at most 100 ms, target: 0.99 }
+---
+apiVersion: openslo/v1
+kind: SLO
+metadata: { name: users-latency-p95, displayName: p95 latency as the users saw it }
+spec:
+  service: astronomy-shop
+  indicatorRef: users-latency-p95
+  budgetingMethod: Timeslices
+  timeWindow:
+    - { duration: 28d, isRolling: true }
+  objectives:
+    - displayName: p95 below 100 ms in 9 of 10 samples of a 5m slice
+      op: lt
+      value: 0.1
+      target: 0.95
+      timeSliceTarget: 0.9
+      timeSliceWindow: 5m
+---
+apiVersion: openslo/v1
+kind: SLO
+metadata: { name: frontend-availability, displayName: Availability as the frontend served it }
+spec:
+  service: astronomy-shop
+  indicatorRef: frontend-success
+  budgetingMethod: Occurrences
+  timeWindow:
+    - { duration: 28d, isRolling: true }
+  objectives:
+    - { displayName: requests succeed, target: 0.999 }
+---
+apiVersion: openslo/v1
+kind: SLO
+metadata: { name: frontend-latency, displayName: Latency as the frontend served it }
+spec:
+  service: astronomy-shop
+  indicatorRef: frontend-below-100ms
+  budgetingMethod: Occurrences
+  timeWindow:
+    - { duration: 28d, isRolling: true }
+  objectives:
+    - { displayName: requests take at most 100 ms, target: 0.99 }
+---
+apiVersion: openslo/v1
+kind: SLO
+metadata: { name: frontend-latency-p95, displayName: p95 latency as the frontend served it }
+spec:
+  service: astronomy-shop
+  indicatorRef: frontend-latency-p95
+  budgetingMethod: Timeslices
+  timeWindow:
+    - { duration: 28d, isRolling: true }
+  objectives:
+    - displayName: p95 below 100 ms in 9 of 10 samples of a 5m slice
+      op: lt
+      value: 0.1
+      target: 0.95
+      timeSliceTarget: 0.9
+      timeSliceWindow: 5m

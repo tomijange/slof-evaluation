@@ -10,60 +10,71 @@
 # Kubernetes copies the CPU limit of a band into the request, and 3 replicas x 13 services x 1 CPU do not fit on 16
 # CPUs. Their memory requests stay below the limits for the same reason. With 3 replicas, the SUE requests about
 # 20 GiB. The other components only set limits, so their requests equal their limits.
+#
+# The 13 scaled services also get a CPU limit, in every variant, the static one included: about twice their peak in
+# the static runs of experiment 1 at 500 users (time factor 10, 2026-12-11), rounded up to 100m and at least 200m.
+# product-catalog peaked at 2.2 cores, frontend 0.77, recommendation 0.27 (Python), cart, checkout and frontend-proxy
+# about 0.21, ad 0.13, the others below 0.02. So the static shop is the bottom band of carbon_replicas_* and the top
+# band of carbon_limits_*, and a band change of carbon_replicas_* only changes replicas and rolls no pods.
+# The chart only accepts httpGet probes and 9 of the 13 services speak gRPC only, so the services have no readiness
+# probe: a new pod gets traffic as soon as its container starts.
 components:
   # Scaled by carbon_autoscale
   ad:
     resources:
       requests: { cpu: 100m, memory: 512Mi }
-      limits: { memory: 1Gi }
+      limits: { cpu: 300m, memory: 1Gi }
   cart:
     resources:
       requests: { cpu: 100m, memory: 128Mi }
-      limits: { memory: 256Mi }
+      limits: { cpu: 500m, memory: 256Mi }
   checkout:
     resources:
       requests: { cpu: 100m, memory: 64Mi }
-      limits: { memory: 128Mi }
+      limits: { cpu: 500m, memory: 128Mi }
   currency:
     resources:
       requests: { cpu: 100m, memory: 32Mi }
-      limits: { memory: 64Mi }
+      limits: { cpu: 200m, memory: 64Mi }
   email:
     resources:
       requests: { cpu: 100m, memory: 128Mi }
-      limits: { memory: 256Mi }
+      limits: { cpu: 200m, memory: 256Mi }
   frontend:
+    # The demo's frontend with an Instrumentation.js that honours OTEL_METRIC_EXPORT_INTERVAL, see
+    # images/frontend/README.md. Without the variable it exports every 60s, as the demo's image does.
+    imageOverride: { repository: slof.local/frontend, tag: 3.1.0-interval }
     resources:
       requests: { cpu: 100m, memory: 512Mi }
-      limits: { memory: 1Gi }
+      limits: { cpu: 1600m, memory: 1Gi }
   frontend-proxy:
     resources:
       requests: { cpu: 100m, memory: 128Mi }
-      limits: { memory: 256Mi }
+      limits: { cpu: 500m, memory: 256Mi }
   image-provider:
     resources:
       requests: { cpu: 100m, memory: 64Mi }
-      limits: { memory: 128Mi }
+      limits: { cpu: 200m, memory: 128Mi }
   payment:
     resources:
       requests: { cpu: 100m, memory: 128Mi }
-      limits: { memory: 256Mi }
+      limits: { cpu: 200m, memory: 256Mi }
   product-catalog:
     resources:
       requests: { cpu: 100m, memory: 64Mi }
-      limits: { memory: 128Mi }
+      limits: { cpu: 4500m, memory: 128Mi }
   quote:
     resources:
       requests: { cpu: 100m, memory: 64Mi }
-      limits: { memory: 128Mi }
+      limits: { cpu: 200m, memory: 128Mi }
   recommendation:
     resources:
       requests: { cpu: 100m, memory: 128Mi }
-      limits: { memory: 500Mi }  # The chart's limit, for the recommendationCache feature flag
+      limits: { cpu: 600m, memory: 500Mi }  # The chart's limit, for the recommendationCache feature flag
   shipping:
     resources:
       requests: { cpu: 100m, memory: 32Mi }
-      limits: { memory: 64Mi }
+      limits: { cpu: 200m, memory: 64Mi }
   # Not scaled
   accounting:
     resources:

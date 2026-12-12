@@ -19,6 +19,7 @@ examples/*
 *.h5
 *.pickle
 *.log
+*.sqlite
 experimentation_logs/*
 output/*
 storage_snapshots/*
