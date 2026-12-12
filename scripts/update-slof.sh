@@ -3,9 +3,9 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-slof_dir="$repo_root/slof"
+slof_dir="$repo_root/slo-framework"
 
-git -C "$repo_root" submodule update --init --recursive slof
+git -C "$repo_root" submodule update --init --recursive slo-framework
 
 if [[ -n "$(git -C "$slof_dir" status --porcelain)" ]]; then
   echo "Error: slof has uncommitted changes; commit or stash them before updating." >&2
@@ -38,7 +38,7 @@ if ! git -C "$slof_dir" show-ref --verify --quiet "refs/remotes/$target"; then
 fi
 
 git -C "$slof_dir" switch --detach "$target"
-git -C "$repo_root" add slof
+git -C "$repo_root" add slo-framework
 
 revision="$(git -C "$slof_dir" rev-parse --short HEAD)"
 echo "SLOF updated and staged at $revision ($target)."

@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=../../slof/schema.json
+# yaml-language-server: $schema=../../slo-framework/schema.json
 # The SLOs and metrics of the SLOF thesis (exposé, table 1), without SLO targets, with the Python recommendation
 # service of the demo and with a rewrite in Rust.
 #

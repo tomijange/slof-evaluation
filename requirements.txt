@@ -1,2 +1,2 @@
 # Install SLOF editable so changes in slof are available immediately.
--e ./slof
+-e ./slo-framework
