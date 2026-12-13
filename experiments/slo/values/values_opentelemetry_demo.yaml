@@ -4,18 +4,25 @@
 # Locust with 10 headless Chromium browsers, together about 7 GiB under load. Without browsers, a run at 500 users
 # peaked at 5.8 GiB for the whole SUE, and frontend, astronomy-db, checkout, product-catalog, quote, shipping,
 # accounting and flagd reached their chart limits, which are sized for the demo's 5 users.
-# Limits are about twice the measured peak. The memory limits of the SUE add up to about 18 GiB.
+# Memory limits are about twice the measured peak, so no service is killed for its memory. The memory limits of the SUE add up to about 18 GiB.
 #
 # The 13 services that carbon_autoscale scales (ad ... shipping) get explicit requests. Without a CPU request,
 # Kubernetes copies the CPU limit of a band into the request, and 3 replicas x 13 services x 1 CPU do not fit on 16
 # CPUs. Their memory requests stay below the limits for the same reason. With 3 replicas, the SUE requests about
 # 20 GiB. The other components only set limits, so their requests equal their limits.
 #
-# The 13 scaled services also get a CPU limit, in every variant, the static one included: about twice their peak in
-# the static runs of experiment 1 at 500 users (time factor 10, 2026-12-11), rounded up to 100m and at least 200m.
-# product-catalog peaked at 2.2 cores, frontend 0.77, recommendation 0.27 (Python), cart, checkout and frontend-proxy
-# about 0.21, ad 0.13, the others below 0.02. So the static shop is the bottom band of carbon_replicas_* and the top
-# band of carbon_limits_*, and a band change of carbon_replicas_* only changes replicas and rolls no pods.
+# The baseline, the static shop, is what an operator would run without experiments: CPU limits from experience, not
+# from measurements, and deliberately overprovisioned, as SLOF is meant to find out how much of them is needed. Every
+# one of the 13 scaled services gets the same CPU limit of 4 cores, a quarter of the node. No service needs that much,
+# so none is throttled, and the limit only keeps a runaway service from taking the whole node. A limit does not
+# reserve CPU, the requests do, so the overprovisioning costs no room on the node. Experiment 3 (2026-12-12) ran with
+# limits of about twice the peaks measured in experiment 1, and its static runs failed about 900 requests: ad, a Java
+# service, needs 1.1 to 1.6 cores for a minute after it starts and timed out while throttled at 300m, and the Python
+# recommendation service was throttled in 12-21% of the CFS periods at 600m by its bursts.
+# The static shop is the bottom band of carbon_replicas_* and carbon_hpa_* and the top band of carbon_limits_*, whose
+# lower bands set the measured limits. A band change rolls no pods: carbon_replicas_* only adds or removes them,
+# carbon_limits_* resizes the running ones in place, and carbon_hpa_* caps their autoscalers.
+# The CPU request of 100m is what the autoscalers of carbon_hpa_* measure the utilization against.
 # The chart only accepts httpGet probes and 9 of the 13 services speak gRPC only, so the services have no readiness
 # probe: a new pod gets traffic as soon as its container starts.
 components:
@@ -23,58 +30,58 @@ components:
   ad:
     resources:
       requests: { cpu: 100m, memory: 512Mi }
-      limits: { cpu: 300m, memory: 1Gi }
+      limits: { cpu: "4", memory: 1Gi }
   cart:
     resources:
       requests: { cpu: 100m, memory: 128Mi }
-      limits: { cpu: 500m, memory: 256Mi }
+      limits: { cpu: "4", memory: 256Mi }
   checkout:
     resources:
       requests: { cpu: 100m, memory: 64Mi }
-      limits: { cpu: 500m, memory: 128Mi }
+      limits: { cpu: "4", memory: 128Mi }
   currency:
     resources:
       requests: { cpu: 100m, memory: 32Mi }
-      limits: { cpu: 200m, memory: 64Mi }
+      limits: { cpu: "4", memory: 64Mi }
   email:
     resources:
       requests: { cpu: 100m, memory: 128Mi }
-      limits: { cpu: 200m, memory: 256Mi }
+      limits: { cpu: "4", memory: 256Mi }
   frontend:
     # The demo's frontend with an Instrumentation.js that honours OTEL_METRIC_EXPORT_INTERVAL, see
     # images/frontend/README.md. Without the variable it exports every 60s, as the demo's image does.
     imageOverride: { repository: slof.local/frontend, tag: 3.1.0-interval }
     resources:
       requests: { cpu: 100m, memory: 512Mi }
-      limits: { cpu: 1600m, memory: 1Gi }
+      limits: { cpu: "4", memory: 1Gi }
   frontend-proxy:
     resources:
       requests: { cpu: 100m, memory: 128Mi }
-      limits: { cpu: 500m, memory: 256Mi }
+      limits: { cpu: "4", memory: 256Mi }
   image-provider:
     resources:
       requests: { cpu: 100m, memory: 64Mi }
-      limits: { cpu: 200m, memory: 128Mi }
+      limits: { cpu: "4", memory: 128Mi }
   payment:
     resources:
       requests: { cpu: 100m, memory: 128Mi }
-      limits: { cpu: 200m, memory: 256Mi }
+      limits: { cpu: "4", memory: 256Mi }
   product-catalog:
     resources:
       requests: { cpu: 100m, memory: 64Mi }
-      limits: { cpu: 4500m, memory: 128Mi }
+      limits: { cpu: "4", memory: 128Mi }
   quote:
     resources:
       requests: { cpu: 100m, memory: 64Mi }
-      limits: { cpu: 200m, memory: 128Mi }
+      limits: { cpu: "4", memory: 128Mi }
   recommendation:
     resources:
       requests: { cpu: 100m, memory: 128Mi }
-      limits: { cpu: 600m, memory: 500Mi }  # The chart's limit, for the recommendationCache feature flag
+      limits: { cpu: "4", memory: 500Mi }  # The chart's memory limit, for the recommendationCache feature flag
   shipping:
     resources:
       requests: { cpu: 100m, memory: 32Mi }
-      limits: { cpu: 200m, memory: 64Mi }
+      limits: { cpu: "4", memory: 64Mi }
   # Not scaled
   accounting:
     resources:
@@ -111,6 +118,34 @@ opentelemetry-collector:
       enabled: false
   resources:
     limits: { memory: 2Gi }
+  # The collector's own metrics, pulled from :8888 by oxn's kube-prometheus, which selects PodMonitors by release.
+  # The demo only exports them over OTLP to the collector itself and on into the SUE's Prometheus, so they stop when
+  # the collector stalls and go when the SUE is torn down. In experiment 9 the collector stopped exporting to every
+  # backend at once, and nothing recorded why. Helm replaces lists, so readers repeats the demo's OTLP reader
+  podMonitor:
+    enabled: true
+    extraLabels: { release: kube-prometheus }
+    metricsEndpoints:
+      - port: metrics
+        interval: 15s
+  config:
+    service:
+      telemetry:
+        metrics:
+          readers:
+            - periodic:
+                interval: 10000
+                timeout: 5000
+                exporter:
+                  otlp:
+                    protocol: http/protobuf
+                    endpoint: http://otel-collector:4318
+                    insecure: true
+            - pull:
+                exporter:
+                  prometheus:
+                    host: ${env:MY_POD_IP}
+                    port: 8888
 jaeger:
   jaeger:
     resources:

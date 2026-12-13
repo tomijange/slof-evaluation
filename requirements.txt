@@ -1,2 +1,4 @@
 # Install SLOF editable so changes in slof are available immediately.
 -e ./slo-framework
+# Kernel for the notebooks, such as experiments/slo/evaluate.ipynb.
+ipykernel

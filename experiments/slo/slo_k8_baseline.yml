@@ -9,12 +9,15 @@
 # Prometheus and Kepler are not part of the deployment, run `oxn setup` first.
 # Jaeger keeps traces in memory.
 #
-# Matrix: 2 recommendation services x 7 scalings = 14 variants.
+# Matrix: 2 recommendation services x 3 days x 3 policies = 18 variants.
 #   - recommendation: python, the image of the chart, or rust, images/recommendation-rust: the same gRPC API,
 #     environment variables, spans, metrics, logs and feature flag, in Rust. The image step builds it for the platform
 #     of the nodes and imports it into their containerd, so the cluster needs no registry. To use a registry instead,
 #     name the image after it, like ghcr.io/<user>/recommendation-rust:0.1.0, and set delivery: push.
-#   - scaling: static, the shop as the values run it (1 replica per service, with the CPU limits of the values), or
+#   - day: the day of the 2025 carbon intensity of Germany that experiment.carbon replays over the 60m of the load,
+#     so one hour of the day takes 2m30s. Every variant records it, so static runs are weighed with the same curve.
+#   - policy: static, the shop as the values run it (1 replica per service, with the overprovisioned CPU limits of
+#     the values, 4 cores each, from experience and not from measurements: the baseline SLOF starts from), or
 #     carbon-aware scaling of its 13 stateless services (ad, cart, checkout, currency, email, frontend, frontend-proxy,
 #     image-provider, payment, product-catalog, quote, recommendation, shipping) along one day of the 2025 carbon
 #     intensity of Germany, replayed over 60m, so one hour of the day takes 2m30s. kafka, astronomy-db, valkey-cart and
@@ -25,23 +28,39 @@
 #       - 2025-03-21: the largest daily swing of 2025, 610 at night down to 156 at noon.
 #       - 2025-06-09: a median daily swing, 118 to 319, so it stays in the lower bands.
 #     The bands come from the quartiles of 2025 (229, 340, 450). The policy is evaluated once per hour of the day, and
-#     a band stays at least 5m (two hours of the day). Two policies, each changing one thing, and each with the static
-#     shop as one of its bands, so the effect of scaling can be told apart from that of the sizes:
-#       - carbon_replicas_<day>: below 229, the cleanest quarter, 3 replicas, below 450 2, above it 1, the static shop.
-#         The CPU limits stay those of the values, so a band change only adds or removes pods and rolls none.
-#       - carbon_limits_<day>: 1 replica, and per service CPU limits from its measured peak: below 229 those of the
-#         values, the static shop, about 2x the peak, below 450 about 1.6x, above it about 1.3x. Services at the floor
-#         of 200m keep it, so a band change rolls the pods of the other 7, one replica each.
+#     a band stays at least 5m (two hours of the day). Each policy sets the bounds of experiment.carbon, carbon_limits
+#     229 and 450, the others the three quartiles. Two policies, each with the static shop as one of its bands
+#     and the same floor below it in the dirtiest quarter: 1 replica with the CPU limits of the dirtiest band of
+#     carbon_limits. With the overprovisioned static shop, a policy that only adds resources in clean hours cannot
+#     save carbon, so every policy also gives up resources when the grid is dirty. They differ in what they do above:
+#       - carbon_limits: 1 replica, and per service CPU limits: below 229 those of the values, the static shop,
+#         4 cores each, below 450 about 1.6x the peak measured in experiment 1, above it about 1.3x, at least 200m,
+#         the floor. A band change resizes the running pods in place, without a restart.
+#       - carbon_hpa: a HorizontalPodAutoscaler per service, by CPU utilization, at least 1 replica. The bands
+#         cap it: below 229 at most 3, below 340 at most 2, below 450 1, the
+#         static shop. Above 450 the cap is 1 as well, which pins it, and the pods are resized to the floor. This is
+#         how the carbon-aware KEDA operator scales, closed loop below the cap, so the replicas differ between runs
+#         while the caps do not. The target utilization of 100% is of the CPU request, 100m for every service: a
+#         service whose pods use more than 100m on average gets more replicas up to the cap, the idle ones stay at 1.
+#         Needs metrics-server, and no other autoscaler on the 13 services.
 #     Experiment 1 (time factor 10, 2026-12-11) used one band for every service, 3 x 1 CPU, 2 x 500m and 1 x 250m,
 #     and no CPU limits for static. product-catalog alone needs about 2 cores, so the lower bands broke both SLOs, and
 #     every band change rolled all 13 services. See evaluation/2026-12-11-slo-k8-baseline-time-factor-10.md.
+#     Experiment 3 (time factor 10, 2026-12-12) ran carbon_limits_* with the SLOF of then, which changed the limits in
+#     the pod template and so rolled the pods of the 7 services at every band change. Its results are not comparable
+#     to the in-place resize.
+#     Experiment 6 also ran carbon_replicas_<day>: the replicas of carbon_hpa_*'s caps, fixed whatever the load. It
+#     never went below static and cost 6% to 60% more carbon, as the extra pods idled, so it was dropped. carbon_hpa_*
+#     adds the same pods only when the load needs them.
 #
 # Before the load starts:
 #   - rust: the recommendation deployment gets the Rust image, and the run waits until its pods run it.
 # During the load, for 60m:
 #   - static: an empty treatment observes the SUE, as the baseline.
-#   - carbon_*: carbon_autoscale replays the day, and gives the services their replicas and resources back at the end.
-#     It stores its decisions per service, with the intensity of every hour, as treatment_carbon_scaling.
+#   - carbon_*: carbon_autoscale follows the bands of the replayed day, and gives the services their replicas and
+#     resources back at the end, carbon_hpa after removing their autoscalers. It stores what each service runs with at
+#     every band change as treatment_carbon_scaling. For carbon_hpa those are the caps, the replicas are a response.
+#   - every variant: oxn stores the intensity and band of every hour of the replayed day in carbon_record.
 #
 # Load: Locust inside the cluster, 500 users spawned at 50/s against frontend-proxy, for 70m, in every variant. 10 of
 # them drive headless Chromium through the shop (OtelDemoBrowserUser), the rest send HTTP requests. Locust runs in the
@@ -55,18 +74,25 @@
 #     below any bucket edge (5ms ... 10s) can be computed for any window. The requests of the frontend by status code.
 #   - Browser users: duration and failures per task. Their tasks take seconds and span many requests, so the users'
 #     SLIs leave them out.
-#   - Sustainability: Kepler energy per container, cumulative. carbon_autoscale stores the intensity of every hour of
-#     the replayed day as treatment_carbon_scaling.
-#   - Supporting: CPU cores per component and per pod, and cumulative CPU seconds per component.
+#   - Sustainability: Kepler energy per container, cumulative. The intensity of every hour of the replayed day is in
+#     carbon_record.
+#   - Supporting: CPU cores per component and per pod, cumulative CPU seconds per component, the share of throttled
+#     CPU periods per container, and the replicas per deployment, both as set, by carbon_autoscale or an autoscaler,
+#     and as available.
+#   - Telemetry pipeline: the collector's sent, failed and refused items per exporter and receiver, its queues and its
+#     memory, and the container logs of the collector, Jaeger and OpenSearch. In experiment 9 the collector stopped
+#     exporting to every backend at once in one run, and recorded nothing about why: its own metrics went through
+#     itself into the SUE's Prometheus, and its logs went with the SUE.
 # Costs, the queries of the evaluation section, recorded as responses named cost:<name>: Kepler energy of the whole SUE,
 # cumulative, and the CPU utilization of the SUE as a share of the node's allocatable CPU.
 # Locust runs in its own namespace, so the SUE's CPU and energy do not include it.
 #
-# Evaluation: slof evaluate, in the folder oxn ran in. Over the window of the load-stage treatment, the 60m that static and carbon-aware
-# runs share, it checks the SLOs and derives the tightest ones each variant met, traded against the energy of the SUE,
-# its carbon and its CPU share. Carbon uses the intensity carbon_autoscale recorded. The static runs did not record
-# one, so they get the mean life cycle intensity of DE in 2025, 340 gCO2eq/kWh, and their carbon only compares with
-# the carbon-aware runs on average, not hour by hour.
+# Evaluation: experiments/slo/evaluate.ipynb, which reads oxn.sqlite in the repository root. It shows and saves what
+# slof evaluate writes: over the window of the load-stage treatment, the 60m that static and carbon-aware runs share,
+# the attainment of the SLOs against the energy of the SUE, its carbon and its CPU share, figures, and the tightest
+# SLOs each variant met. Carbon
+# uses the intensity of the replayed day, the same for static and carbon-aware runs of a day, so they compare hour by
+# hour. The constant 340 gCO2eq/kWh, the mean life cycle intensity of DE in 2025, only applies to runs without one.
 matrix:
   recommendation:
     python:
@@ -88,114 +114,86 @@ matrix:
               label: recommendation
               container: recommendation
               image: slof.local/recommendation-rust:0.1.0
-  scaling:
+  # The days of 2025 whose carbon intensity experiment.carbon replays, see the header
+  day:
+    # "2025-04-04": "2025-04-04T00:00:00Z"
+    # "2025-03-21": "2025-03-21T00:00:00Z"
+    "2025-06-09": "2025-06-09T00:00:00Z"
+  policy:
+    # The shop as the values run it. The day is only recorded, to weigh its energy with the same intensity
     static:
+      bounds: [229, 340, 450]
       treatment:
         empty_treatment:
           action: empty
           duration: 60m
-    # Bands change the replicas only, every service keeps the CPU limit of the values
-    carbon_replicas_2025-04-04:
+    # Bands change the CPU limits only, per service, at 1 replica. The cleanest band keeps the 4 cores of the values,
+    # the others set limits from the peaks of experiment 1. A band change resizes the running pods in place, so none
+    # restarts, and the deployments keep the limits of the values
+    carbon_limits:
+      bounds: [229, 450]
       treatment:
         carbon_scaling:
           action: carbon_autoscale
-          duration: 60m
-          params: &carbon_replicas
+          params:
             namespace: system-under-evaluation
             label_selector: app.kubernetes.io/name
-            targets:
-              - { label: ad }
-              - { label: cart }
-              - { label: checkout }
-              - { label: currency }
-              - { label: email }
-              - { label: frontend }
-              - { label: frontend-proxy }
-              - { label: image-provider }
-              - { label: payment }
-              - { label: product-catalog }
-              - { label: quote }
-              - { label: recommendation }
-              - { label: shipping }
-            intensity: &day_2025-04-04
-              file: carbon/snapshots_2026-02-10_DE-2025-hourly.csv
-              value_column: "Carbon intensity gCO₂eq/kWh (Life cycle)"
-              start: "2025-04-04T00:00:00Z"
-              length: 24h
-            replay_over: 60m
-            evaluate_every: 2m30s
-            min_hold: 5m
-            policy:
-              - { below: 229, replicas: 3 }
-              - { below: 450, replicas: 2 }
-              - { replicas: 1 }
-    carbon_replicas_2025-03-21:
+            targets: &services
+              ad: {}
+              cart: {}
+              checkout: {}
+              currency: {}
+              email: {}
+              frontend: {}
+              frontend-proxy: {}
+              image-provider: {}
+              payment: {}
+              product-catalog: {}
+              quote: {}
+              recommendation: {}
+              shipping: {}
+          bands:
+            - {}
+            - settings: { limits: { cpu: 200m } }
+              targets:
+                ad: { limits: { cpu: 300m } }
+                cart: { limits: { cpu: 400m } }
+                checkout: { limits: { cpu: 400m } }
+                frontend: { limits: { cpu: 1300m } }
+                frontend-proxy: { limits: { cpu: 400m } }
+                product-catalog: { limits: { cpu: 3600m } }
+                recommendation: { limits: { cpu: 500m } }
+            - settings: { limits: { cpu: 200m } }
+              targets: &floor
+                ad: { limits: { cpu: 200m } }
+                cart: { limits: { cpu: 300m } }
+                checkout: { limits: { cpu: 300m } }
+                frontend: { limits: { cpu: 1000m } }
+                frontend-proxy: { limits: { cpu: 300m } }
+                product-catalog: { limits: { cpu: 2900m } }
+                recommendation: { limits: { cpu: 400m } }
+    # Bands cap a HorizontalPodAutoscaler per service, as the carbon-aware KEDA operator caps a ScaledObject. Below the
+    # cap, the replicas follow the CPU utilization, so idle services stay at 1. The caps are the fixed replicas of
+    # carbon_replicas_* in experiment 6. The dirtiest quarter pins the autoscaler at 1 and resizes the pods to the
+    # floor of carbon_limits
+    carbon_hpa:
+      bounds: [229, 340, 450]
       treatment:
         carbon_scaling:
           action: carbon_autoscale
-          duration: 60m
           params:
-            <<: *carbon_replicas
-            intensity: &day_2025-03-21
-              file: carbon/snapshots_2026-02-10_DE-2025-hourly.csv
-              value_column: "Carbon intensity gCO₂eq/kWh (Life cycle)"
-              start: "2025-03-21T00:00:00Z"
-              length: 24h
-    carbon_replicas_2025-06-09:
-      treatment:
-        carbon_scaling:
-          action: carbon_autoscale
-          duration: 60m
-          params:
-            <<: *carbon_replicas
-            intensity: &day_2025-06-09
-              file: carbon/snapshots_2026-02-10_DE-2025-hourly.csv
-              value_column: "Carbon intensity gCO₂eq/kWh (Life cycle)"
-              start: "2025-06-09T00:00:00Z"
-              length: 24h
-    # Bands change the CPU limits only, per service, at 1 replica. The cleanest band keeps the limits of the values.
-    # Services whose limit is the floor of 200m keep it in every band, so a band change rolls only the 7 others.
-    carbon_limits_2025-04-04:
-      treatment:
-        carbon_scaling:
-          action: carbon_autoscale
-          duration: 60m
-          params: &carbon_limits
-            <<: *carbon_replicas
-            targets:
-              - { label: ad, overrides: [{}, { limits: { cpu: 300m } }, { limits: { cpu: 200m } }] }
-              - { label: cart, overrides: [{}, { limits: { cpu: 400m } }, { limits: { cpu: 300m } }] }
-              - { label: checkout, overrides: [{}, { limits: { cpu: 400m } }, { limits: { cpu: 300m } }] }
-              - { label: currency }
-              - { label: email }
-              - { label: frontend, overrides: [{}, { limits: { cpu: 1300m } }, { limits: { cpu: 1000m } }] }
-              - { label: frontend-proxy, overrides: [{}, { limits: { cpu: 400m } }, { limits: { cpu: 300m } }] }
-              - { label: image-provider }
-              - { label: payment }
-              - { label: product-catalog, overrides: [{}, { limits: { cpu: 3600m } }, { limits: { cpu: 2900m } }] }
-              - { label: quote }
-              - { label: recommendation, overrides: [{}, { limits: { cpu: 500m } }, { limits: { cpu: 400m } }] }
-              - { label: shipping }
-            policy:
-              - { below: 229 }
-              - { below: 450, limits: { cpu: 200m } }
-              - { limits: { cpu: 200m } }
-    carbon_limits_2025-03-21:
-      treatment:
-        carbon_scaling:
-          action: carbon_autoscale
-          duration: 60m
-          params:
-            <<: *carbon_limits
-            intensity: *day_2025-03-21
-    carbon_limits_2025-06-09:
-      treatment:
-        carbon_scaling:
-          action: carbon_autoscale
-          duration: 60m
-          params:
-            <<: *carbon_limits
-            intensity: *day_2025-06-09
+            namespace: system-under-evaluation
+            label_selector: app.kubernetes.io/name
+            mode: hpa
+            hpa: { cpu_utilization: 100, min_replicas: 1, scale_down_stabilization: 5m }
+            targets: *services
+            settings: { max_replicas: 3 }
+          bands:
+            - {}
+            - settings: { max_replicas: 2 }
+            - settings: { max_replicas: 1 }
+            - settings: { max_replicas: 1, limits: { cpu: 200m } }
+              targets: *floor
 experiment:
   version: 0.0.1
   orchestrator: kubernetes
@@ -303,6 +301,22 @@ experiment:
         right_window: 120s
         step: 30
         target: oxn
+    # The replicas of every deployment of the SUE, as set and as available. In carbon_hpa the autoscalers set them,
+    # and carbon_autoscale records only their caps
+    - replicas_by_deployment:
+        type: metric
+        metric_name: sum by (deployment) (kube_deployment_spec_replicas{job="kube-state-metrics", namespace="system-under-evaluation"})
+        left_window: 420s
+        right_window: 120s
+        step: 30
+        target: oxn
+    - replicas_available_by_deployment:
+        type: metric
+        metric_name: sum by (deployment) (kube_deployment_status_replicas_available{job="kube-state-metrics", namespace="system-under-evaluation"})
+        left_window: 420s
+        right_window: 120s
+        step: 30
+        target: oxn
     - cpu_seconds_by_component_absolute:
         type: metric
         metric_name: sum by (label_app_kubernetes_io_name) (container_cpu_usage_seconds_total{service="kube-prometheus-kube-prome-kubelet", namespace="system-under-evaluation", container!=""} * on(pod, namespace) group_left(label_app_kubernetes_io_name) kube_pod_labels{namespace="system-under-evaluation"})
@@ -310,6 +324,48 @@ experiment:
         right_window: 120s
         step: 30
         target: oxn
+    # The collector's own metrics, scraped from it by oxn's Prometheus (see the values), so they go on when the
+    # collector stops exporting. Collector 0.160 names its counters without _total. __name__ tells spans, log records
+    # and metric points apart. Sent, failed and refused items, per exporter and receiver, cumulative. send_failed counts
+    # an item when its retries give up, 5m after the first failure by default
+    - otelcol_exporter_items_absolute:
+        type: metric
+        metric_name: sum by (__name__, exporter) ({__name__=~"otelcol_exporter_(sent|send_failed|enqueue_failed)_(spans|log_records|metric_points)", namespace="system-under-evaluation"})
+        left_window: 420s
+        right_window: 120s
+        step: 30
+        target: oxn
+    # The memory_limiter refuses items when the collector's memory passes its soft limit, 80% - 25% of the 2Gi limit,
+    # and the receiver then reports them as refused
+    - otelcol_receiver_items_absolute:
+        type: metric
+        metric_name: sum by (__name__, receiver, processor) ({__name__=~"otelcol_(receiver_(accepted|refused|failed)|processor_memory_limiter_(accepted|refused))_(spans|log_records|metric_points)", namespace="system-under-evaluation"})
+        left_window: 420s
+        right_window: 120s
+        step: 30
+        target: oxn
+    # Items waiting in the sending queue of every exporter, against its capacity, and requests in flight: a backend
+    # that stops answering fills its queue first
+    - otelcol_exporter_queue:
+        type: metric
+        metric_name: sum by (__name__, exporter, data_type) ({__name__=~"otelcol_exporter_(queue_size|queue_capacity|in_flight_requests)", namespace="system-under-evaluation"})
+        left_window: 420s
+        right_window: 120s
+        step: 30
+        target: oxn
+    - otelcol_process_memory_bytes:
+        type: metric
+        metric_name: sum by (__name__) ({__name__=~"otelcol_process_(memory_rss|runtime_heap_alloc_bytes)", namespace="system-under-evaluation"})
+        left_window: 420s
+        right_window: 120s
+        step: 30
+        target: oxn
+  # The logs of the telemetry pipeline, stored with every run, failed ones included, before the SUE is torn down. The
+  # collector is a DaemonSet with one pod per node
+  logs:
+    - { namespace: system-under-evaluation, label_selector: app.kubernetes.io/name, label: opentelemetry-collector }
+    - { namespace: system-under-evaluation, label_selector: app.kubernetes.io/name, label: jaeger }
+    - { namespace: system-under-evaluation, label_selector: app.kubernetes.io/name, label: opensearch }
   slos:
     files: [slos/shop.yaml]
     step: 30
@@ -340,9 +396,22 @@ experiment:
           namespace="system-under-evaluation", container!=""}[1m])) / sum(kube_node_status_allocatable{resource="cpu"})
         target: oxn
         aggregate: mean
+  # One day of the 2025 carbon intensity of Germany, replayed over the 60m of the load-stage treatment, evaluated once
+  # per hour of the day, and a band stays at least 5m, two hours of the day. Every variant records it, the carbon-aware
+  # ones follow its bands
+  carbon:
+    intensity:
+      file: carbon/snapshots_2026-02-10_DE-2025-hourly.csv
+      value_column: "Carbon intensity gCO₂eq/kWh (Life cycle)"
+      start: ${{ day }}
+      length: 24h
+    replay_over: 60m
+    evaluate_every: 2m30s
+    min_hold: 5m
+    bands: ${{ policy.bounds }}
   treatments:
     - ${{ recommendation.treatments }}
-    - ${{ scaling.treatment }}
+    - ${{ policy.treatment }}
   sue:
     exclude: [loadgenerator]
     required:
