@@ -1,0 +1,10 @@
+{
+  "_comment": "DRAFT. Users per hour of the day as a share of peak_users, a stylized day of an online shop: quiet at night, a rise in the morning, a lunch bump and the peak in the evening. Not measured, replace it with a real profile. start and replay_over place the day on the load as the carbon_* treatments place the intensity: the load-stage treatment starts after the longest left window, 7m, and replays the day over 60m. run_time is the --run-time these times belong to; the shape scales them by the --run-time Locust gets, so --time-factor speeds it up with the rest of the timeline.",
+  "run_time": "70m",
+  "start": "7m",
+  "replay_over": "60m",
+  "peak_users": 500,
+  "spawn_rate": 50,
+  "hourly": [0.30, 0.20, 0.15, 0.12, 0.12, 0.15, 0.25, 0.40, 0.55, 0.65, 0.70, 0.75,
+             0.80, 0.75, 0.70, 0.70, 0.75, 0.80, 0.90, 1.00, 1.00, 0.90, 0.70, 0.45]
+}
