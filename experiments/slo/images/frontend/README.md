@@ -2,7 +2,7 @@
 
 The frontend of the OpenTelemetry Demo 3.1.0, with one file changed so that `OTEL_METRIC_EXPORT_INTERVAL` and
 `OTEL_METRIC_EXPORT_TIMEOUT` take effect. It is a drop-in image for the `frontend` deployment of chart 0.42.6:
-`slo_k8_baseline.yml` builds it in an `image` deployment step, and the Helm values run it in every variant.
+`slo_k8.yml` builds it in an `image` deployment step, and the Helm values run it in every variant.
 
 ## Why
 
@@ -35,4 +35,4 @@ The rest of the image is the demo's, pinned by digest.
 docker build -t slof.local/frontend:3.1.0-interval .
 ```
 
-`slo_k8_baseline.yml` builds and imports it into the nodes like the other images.
+`slo_k8.yml` builds and imports it into the nodes like the other images.

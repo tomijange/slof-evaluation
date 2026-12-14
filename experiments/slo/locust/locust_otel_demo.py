@@ -6,7 +6,9 @@
 """
 The users of the OpenTelemetry Demo's load generator, from src/load-generator/locustfile.py of the demo 3.1.0
 
-OtelDemoUser sends the HTTP requests of the demo's WebsiteUser, with the same tasks, weights and think time.
+OtelDemoUser sends the HTTP requests of the demo's WebsiteUser, with the same tasks and weights. It starts a task every
+1 to 10 seconds, as the demo's think time of 1 to 10 seconds, but open-loop with pacing.paced: a slow shop does not
+get fewer requests. The browser users keep the demo's think time after each task.
 OtelDemoBrowserUser drives headless Chromium through the shop like the demo's WebsiteBrowserUser, so the frontend also
 serves page loads, static files, images and the browser's own telemetry, as for a real visitor.
 
@@ -29,6 +31,7 @@ import uuid
 
 from locust import HttpUser, between, task
 from locust_plugins.users.playwright import PageWithRetry, PlaywrightUser, event, pw
+from pacing import paced
 
 BROWSER_USERS = 10
 """Users that drive a browser, out of the spec's max_users. Each runs its own Chromium, so they cost far more CPU and
@@ -62,7 +65,7 @@ with open(os.path.join(os.path.dirname(__file__), "people.json")) as people_file
 
 
 class OtelDemoUser(HttpUser):
-    wait_time = between(1, 10)
+    wait_time = paced(1, 10)
 
     @task(1)
     def index(self):

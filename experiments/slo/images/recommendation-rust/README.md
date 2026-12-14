@@ -1,7 +1,7 @@
 # recommendation-rust
 
 The recommendation service of the OpenTelemetry Demo 3.1.0 (`src/recommendation`, Python), rewritten in Rust. It is a
-drop-in image for the `recommendation` deployment of chart 0.42.6: `slo_k8_baseline.yml` builds it in an `image`
+drop-in image for the `recommendation` deployment of chart 0.42.6: `slo_k8.yml` builds it in an `image`
 deployment step and swaps it in with the `deployment_image` treatment.
 
 ## What is the same
@@ -14,8 +14,8 @@ deployment step and swaps it in with the `deployment_image` treatment.
 - **Feature flag `recommendationCacheFailure`:** the same cache leak. Half of the requests miss, and each miss adds the
   catalog and a quarter of the cache again. The cache holds pointers to shared ids like a Python list, so it grows
   at the same rate. In a test with a 500Mi limit, both services were OOM-killed after about 120 requests.
-- **Telemetry over OTLP gRPC:** the server span `/oteldemo.RecommendationService/ListRecommendations`, the client
-  span `/oteldemo.ProductCatalogService/ListProducts` with W3C trace context, and `get_product_list` with the
+- **Telemetry over OTLP gRPC:** the server span `oteldemo.RecommendationService/ListRecommendations`, the client
+  span `oteldemo.ProductCatalogService/ListProducts` with W3C trace context, and `get_product_list` with the
   `demo.*` attributes. Also the `feature_flag` span event, the counter `demo.recommendation.requests`, and the log
   messages with trace correlation.
 

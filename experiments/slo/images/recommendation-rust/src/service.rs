@@ -149,7 +149,7 @@ impl Recommendation {
         let parent = Context::current();
         let span = self
             .tracer
-            .span_builder("/oteldemo.ProductCatalogService/ListProducts")
+            .span_builder("oteldemo.ProductCatalogService/ListProducts")
             .with_kind(SpanKind::Client)
             .with_attributes(rpc_attributes("oteldemo.ProductCatalogService", "ListProducts"))
             .start_with_context(&self.tracer, &parent);
@@ -174,7 +174,7 @@ impl RecommendationService for Arc<Recommendation> {
         let parent = global::get_text_map_propagator(|propagator| propagator.extract(&MetadataExtractor(request.metadata())));
         let span = self
             .tracer
-            .span_builder("/oteldemo.RecommendationService/ListRecommendations")
+            .span_builder("oteldemo.RecommendationService/ListRecommendations")
             .with_kind(SpanKind::Server)
             .with_attributes(rpc_attributes("oteldemo.RecommendationService", "ListRecommendations"))
             .start_with_context(&self.tracer, &parent);

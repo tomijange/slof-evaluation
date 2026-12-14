@@ -1,4 +1,4 @@
-# Values of the OpenTelemetry Demo (chart 0.42.6, demo 3.1.0) for slo_k8_baseline.yml.
+# Values of the OpenTelemetry Demo (chart 0.42.6, demo 3.1.0) for slo_k8.yml.
 #
 # Sized for one node with 32 GB (16 CPUs, about 30 GiB allocatable) that also runs oxn's monitoring, Kepler and
 # Locust with 10 headless Chromium browsers, together about 7 GiB under load. Without browsers, a run at 500 users
@@ -19,10 +19,8 @@
 # limits of about twice the peaks measured in experiment 1, and its static runs failed about 900 requests: ad, a Java
 # service, needs 1.1 to 1.6 cores for a minute after it starts and timed out while throttled at 300m, and the Python
 # recommendation service was throttled in 12-21% of the CFS periods at 600m by its bursts.
-# The static shop is the bottom band of carbon_replicas_* and carbon_hpa_* and the top band of carbon_limits_*, whose
-# lower bands set the measured limits. A band change rolls no pods: carbon_replicas_* only adds or removes them,
-# carbon_limits_* resizes the running ones in place, and carbon_hpa_* caps their autoscalers.
-# The CPU request of 100m is what the autoscalers of carbon_hpa_* measure the utilization against.
+# These are the generous limits of slo_k8.yml. Its medium and tight setups set the measured limits when the load
+# starts, by resizing the running pods in place, so no pod restarts.
 # The chart only accepts httpGet probes and 9 of the 13 services speak gRPC only, so the services have no readiness
 # probe: a new pod gets traffic as soon as its container starts.
 components:
@@ -119,9 +117,11 @@ opentelemetry-collector:
   resources:
     limits: { memory: 2Gi }
   # The collector's own metrics, pulled from :8888 by oxn's kube-prometheus, which selects PodMonitors by release.
-  # The demo only exports them over OTLP to the collector itself and on into the SUE's Prometheus, so they stop when
+  # The demo also exports them over OTLP to the collector itself and on into the SUE's Prometheus, so they stop when
   # the collector stalls and go when the SUE is torn down. In experiment 9 the collector stopped exporting to every
-  # backend at once, and nothing recorded why. Helm replaces lists, so readers repeats the demo's OTLP reader
+  # backend at once, and nothing recorded why. That OTLP reader is left out: on a config reload the collector flushes
+  # it to its own receiver, which is already shut down, and the collector exits ("failed to shutdown meter provider",
+  # experiment 14). Helm replaces lists, so readers holds only the pull reader
   podMonitor:
     enabled: true
     extraLabels: { release: kube-prometheus }
@@ -133,14 +133,6 @@ opentelemetry-collector:
       telemetry:
         metrics:
           readers:
-            - periodic:
-                interval: 10000
-                timeout: 5000
-                exporter:
-                  otlp:
-                    protocol: http/protobuf
-                    endpoint: http://otel-collector:4318
-                    insecure: true
             - pull:
                 exporter:
                   prometheus:

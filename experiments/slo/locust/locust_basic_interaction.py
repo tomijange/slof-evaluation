@@ -1,4 +1,5 @@
-from locust import HttpUser, TaskSet, between, task
+from locust import HttpUser, TaskSet, task
+from pacing import paced
 
 
 class UserBehavior(TaskSet):
@@ -35,4 +36,5 @@ class UserBehavior(TaskSet):
 
 class BasicInteractionUser(HttpUser):
     tasks = [UserBehavior]
-    wait_time = between(1, 2)  # Adjust wait_time as necessary
+    # a task every 1 to 2 seconds, however long the tasks take, see pacing.py
+    wait_time = paced(1, 2)

@@ -1,0 +1,470 @@
+# yaml-language-server: $schema=../../slo-framework/schema.json
+# The trade-off map of the shop: how much carbon each setup saves against the baseline, and what it costs in the SLOs.
+# The result is the sweet spot, a setup that saves much for a little worse SLOs, and the refined SLOs it keeps.
+#
+# One knob that saves energy, under a realistic day of load: the CPU the shop reserves, set statically, by load, by
+# the carbon intensity, or by both, and the recommendation service in Rust as a better implementation.
+#
+# Static limits and autoscalers are setup treatments, applied before the load and cleaned after its measurements. The
+# load stage of every static setup is observe, an empty treatment of 60m, so each is evaluated over exactly the same
+# 60m. The carbon-following ones change with the bands, so they are load treatments, applied when the replay starts.
+#
+# Two axes, every setup with every implementation, 10 x 2 = 20 variants. Setups:
+#   - generous: the baseline. The values as they are: 4 cores per service, from experience, not measured.
+#   - medium, tight: smaller static limits, see below.
+#   - carbon-<day>: the limits follow the carbon intensity of the replayed day: generous below 229, medium below 450,
+#     tight above. The evening peak of the load falls into dirty hours, so this setup is expected to break the latency
+#     SLOs exactly then: a policy that only looks at the grid tightens when the shop needs the most.
+#   - hpa: auto-scaling by load. Small pods, about 0.7x the peaks with the CPU request at the limit (values_hpa.yaml),
+#     and a HorizontalPodAutoscaler per service adds pods when they use more than 70% of it, up to 3. So the shop
+#     reserves little at night and more at the evening peak. New pods start from the template, which is why their size
+#     is in the values, set at deploy time, and not resized at runtime as for medium and tight.
+#   - carbon-hpa-<day>: the same autoscaler, with its most pods capped by the carbon intensity, 3 when clean, 2, then 1 when
+#     dirty, as the carbon-aware KEDA operator does. Like carbon, it is expected to break the latency SLOs at the
+#     evening peak, where the cap holds it at 1 pod that is too small. Needs metrics-server.
+# Implementations of the recommendation service:
+#   - python: the demo's.
+#   - rust: a better implementation on the same map. It used about 0.01 cores where Python used 0.22, about 7% of the
+#     shop's CPU. Python's recommendation service is among the first to break under small limits, as its bursts are
+#     throttled, so with small limits Rust may keep SLOs that Python breaks. With generous ones it only saves the 7%.
+#
+# CPU limits of the 13 scaled services (ad, cart, checkout, currency, email, frontend, frontend-proxy, image-provider,
+# payment, product-catalog, quote, recommendation, shipping), from the peaks of experiment 1 at 500 users:
+# product-catalog 2.2 cores, frontend 0.77, recommendation 0.27 in Python, cart, checkout and frontend-proxy about
+# 0.21, ad 0.13, the others below 0.02.
+#   - generous: 4 cores each, 52 cores, more than the node's 16.
+#   - medium: about 1.3x the peaks, at least 200m, 6.6 cores.
+#   - tight: about 0.7x the peaks, at least 100m, the CPU request, 3.4 cores. Below the peak on purpose: the map has to
+#     reach where the SLOs break.
+# Every pod starts with the 4 cores of the values, so ad's startup, 1.1 to 1.6 cores for a minute, is not throttled
+# (the failures of experiment 3). carbon_autoscale sets the limits before the load or as the bands change, by
+# resizing the running pods in place, and gives them back at its end. The other components, the collector,
+# OpenSearch, Kafka and the database among them, have no CPU limits.
+#
+# Load: Locust inside the cluster, the daily curve of locust/daily_load.json (locust_daily_shape.py): up to 500 users
+# in the evening, 60 at night, a stylized shop day, NOT measured. 10 users drive headless Chromium. The day of the load
+# is replayed over the same 60m as the day of the grid, so hour h of the load meets hour h of the intensity. The HTTP
+# users are open-loop (locust/pacing.py): each starts a task every 1 to 10 seconds, however long the shop takes to
+# answer, so every setup gets the same load. Closed-loop, as up to experiment 16, a setup that slowed the shop down
+# got up to 12% fewer requests, and saved carbon by serving less.
+# Carbon: experiment.carbon replays the day of a setup of the 2025 life cycle intensity of Germany over the 60m of the
+# load, one hour of the day in 2m30s. The bands are the quartiles of 2025, 229, 340 and 450. The days:
+#   - 2025-04-04: a typical solar day, about 590 gCO2eq/kWh at night, 181 at noon, 450 in the evening.
+#   - 2025-03-21: the largest daily swing of 2025, 610 at night down to 156 at noon.
+#   - 2025-06-09: a median daily swing, 118 to 319, so it stays in the lower bands.
+# A setup that follows the bands acts on its day, so the carbon-following setups run once per day. The static
+# ones do the same on any day: they replay 2025-04-04, and the evaluation weighs them with any day afterwards,
+# slof.load(...).with_curve("2025-03-21") or the curve choice of slof ui (SLOF change 48), which also leaves out the
+# runs that followed another day. The intensity
+# is from Electricity Maps, whose academic access does not allow redistributing it: put the 2025 hourly export of DE
+# into carbon/ as snapshots_2026-02-10_DE-2025-hourly.csv.
+#
+# Costs, all over the 60m of the treatments:
+#   - energy_total and carbon_total: what the shop does and what it reserves, the costs to compare setups by.
+#     Kepler splits only the active power of the node among the pods, by CPU time, so limits alone cannot change the
+#     energy of the work. An operator powers the capacity it reserves, and cloud tenants pay for it. So the idle
+#     power of the node, about 41 W, is split by the share of the node's CPU the shop's limits reserve, at most all of
+#     it. That share is an accounting model, not a measurement: the experiment measures where each setup breaks the
+#     SLOs. Needs gauge costs of SLOF (change 46).
+#   - carbon_work and carbon_reserved: the two parts of carbon_total.
+#
+# SLOs: slos/shop.yaml, availability and latency as the users and the frontend saw them.
+#
+# Evaluation: --times 3 at full length, 20 x 3 x 70m, about 70h of load. --only runs a part, such as
+# --only implementation=python, or one day of the carbon-following setups. Per day, the trade-off tab of slof ui
+# compared to setup=generous,implementation=python: carbon_total saved next to every SLO, with the Pareto front and
+# its sweet spots, the knee and the cheapest setup that meets the target (SLOF change 48). Per hour, the timelines show
+# when a setup breaks an SLO. The refined SLOs of the sweet spot are the candidates to run the next round with.
+#
+# Open before this runs:
+#   - A short run with --time-factor of generous, tight, hpa and carbon-2025-04-04: the limits of every setup in
+#     limits_by_container, carbon_reserved against the node, the pods the HPAs add.
+#
+# History, in the git history of slo_k8_baseline.yml and slo_k8_carbon_telemetry.yml, which this spec replaces:
+#   - Experiment 1 (time factor 10): one set of limits for every service broke both SLOs, and every band change
+#     restarted all 13 services.
+#   - Experiment 3: limits of 2x the measured peaks failed about 900 requests at startup, so the baseline went back to
+#     generous limits, and carbon_autoscale got the in-place resize.
+#   - Experiment 6: fixed extra replicas in clean hours cost 6% to 60% more carbon, as the pods idled.
+#   - Experiment 9 (time factor 2, constant load, pod energy only): no limit or autoscaling policy saved more than
+#     the noise, and Rust saved 11% of the energy. With pod energy as the only cost, the cheapest setup kept the
+#     tightest SLOs too, so there was no trade-off to show. Hence the reserved capacity and the daily load here.
+matrix:
+  setup:
+    generous:
+      # The day of the 2025 intensity of Germany the run replays, see experiment.carbon
+      day: &typical "2025-04-04T00:00:00Z"
+      values: []
+      treatments:
+        - &observe
+          observe:
+            action: empty
+            duration: 60m
+    medium:
+      day: *typical
+      values: []
+      treatments:
+        - limits:
+            action: carbon_autoscale
+            stage: setup
+            params:
+              namespace: system-under-evaluation
+              label_selector: app.kubernetes.io/name
+              settings: { limits: { cpu: 200m } }
+              targets: &medium
+                ad: { limits: { cpu: 200m } }
+                cart: { limits: { cpu: 300m } }
+                checkout: { limits: { cpu: 300m } }
+                currency: {}
+                email: {}
+                frontend: { limits: { cpu: 1000m } }
+                frontend-proxy: { limits: { cpu: 300m } }
+                image-provider: {}
+                payment: {}
+                product-catalog: { limits: { cpu: 2900m } }
+                quote: {}
+                recommendation: { limits: { cpu: 400m } }
+                shipping: {}
+        - *observe
+    tight:
+      day: *typical
+      values: []
+      treatments:
+        - limits:
+            action: carbon_autoscale
+            stage: setup
+            params:
+              namespace: system-under-evaluation
+              label_selector: app.kubernetes.io/name
+              settings: { limits: { cpu: 100m } }
+              targets: &tight
+                ad: { limits: { cpu: 100m } }
+                cart: { limits: { cpu: 150m } }
+                checkout: { limits: { cpu: 150m } }
+                currency: {}
+                email: {}
+                frontend: { limits: { cpu: 550m } }
+                frontend-proxy: { limits: { cpu: 150m } }
+                image-provider: {}
+                payment: {}
+                product-catalog: { limits: { cpu: 1500m } }
+                quote: {}
+                recommendation: { limits: { cpu: 200m } }
+                shipping: {}
+        - *observe
+    # The limits follow the bands of the replayed day, from clean to dirty: generous, medium, medium, tight
+    carbon-2025-04-04: &carbon
+      day: *typical
+      values: []
+      treatments:
+        - limits:
+            action: carbon_autoscale
+            params:
+              namespace: system-under-evaluation
+              label_selector: app.kubernetes.io/name
+              settings: { limits: { cpu: "4" } }
+              targets:
+                ad: {}
+                cart: {}
+                checkout: {}
+                currency: {}
+                email: {}
+                frontend: {}
+                frontend-proxy: {}
+                image-provider: {}
+                payment: {}
+                product-catalog: {}
+                quote: {}
+                recommendation: {}
+                shipping: {}
+            bands:
+              - {}
+              - { settings: { limits: { cpu: 200m } }, targets: *medium }
+              - { settings: { limits: { cpu: 200m } }, targets: *medium }
+              - { settings: { limits: { cpu: 100m } }, targets: *tight }
+    # The same on the largest daily swing of 2025 and on a day that stays in the lower bands
+    carbon-2025-03-21:
+      <<: *carbon
+      day: &swing "2025-03-21T00:00:00Z"
+    carbon-2025-06-09:
+      <<: *carbon
+      day: &clean "2025-06-09T00:00:00Z"
+    # A load-based autoscaler per service with small pods from values_hpa.yaml: 1 pod each at night, more at the
+    # evening peak. It adds a pod when the pods of a service use more than 70% of what they may use on average
+    hpa:
+      day: *typical
+      values: [values/values_hpa.yaml]
+      treatments:
+        - autoscaling:
+            action: carbon_autoscale
+            stage: setup
+            params: &hpa
+              namespace: system-under-evaluation
+              label_selector: app.kubernetes.io/name
+              mode: hpa
+              hpa: { cpu_utilization: 70, min_replicas: 1, scale_down_stabilization: 5m }
+              settings: { max_replicas: 3 }
+              targets:
+                ad: {}
+                cart: {}
+                checkout: {}
+                currency: {}
+                email: {}
+                frontend: {}
+                frontend-proxy: {}
+                image-provider: {}
+                payment: {}
+                product-catalog: {}
+                quote: {}
+                recommendation: {}
+                shipping: {}
+        - *observe
+    # The same autoscaler, with the most pods it may add capped by the carbon intensity, as the carbon-aware KEDA
+    # operator caps a ScaledObject: below 229 at most 3, below 340 2, above 1. Closed loop below the cap
+    carbon-hpa-2025-04-04: &carbon_hpa
+      day: *typical
+      values: [values/values_hpa.yaml]
+      treatments:
+        - autoscaling:
+            action: carbon_autoscale
+            params: *hpa
+            bands: &hpa_bands
+              - {}
+              - { settings: { max_replicas: 2 } }
+              - { settings: { max_replicas: 1 } }
+              - { settings: { max_replicas: 1 } }
+    carbon-hpa-2025-03-21:
+      <<: *carbon_hpa
+      day: *swing
+    carbon-hpa-2025-06-09:
+      <<: *carbon_hpa
+      day: *clean
+  # The recommendation service: the demo's Python, or a Rust version with the same gRPC API, environment variables,
+  # spans, metrics, logs and feature flag. The image step builds it for the platform of the nodes and imports it into
+  # their containerd, so the cluster needs no registry
+  implementation:
+    python:
+      steps: []
+      treatments: []
+    rust:
+      steps:
+        - image:
+            name: slof.local/recommendation-rust:0.1.0
+            context: images/recommendation-rust
+            delivery: import
+      treatments:
+        - recommendation_rust:
+            action: deployment_image
+            stage: setup
+            params:
+              namespace: system-under-evaluation
+              label_selector: app.kubernetes.io/name
+              label: recommendation
+              container: recommendation
+              image: slof.local/recommendation-rust:0.1.0
+experiment:
+  version: 0.0.1
+  orchestrator: kubernetes
+  deployment:
+    namespaces:
+      - name: system-under-evaluation
+    steps:
+      - image:
+          name: slof.local/locust-browser:0.1.0
+          context: images/locust-browser
+          delivery: import
+      - image:
+          name: slof.local/frontend:3.1.0-interval
+          context: images/frontend
+          delivery: import
+      - ${{ implementation.steps }}
+      - helm:
+          release: astronomy-shop
+          chart: opentelemetry-demo
+          repo: https://open-telemetry.github.io/opentelemetry-helm-charts
+          version: 0.42.6
+          namespace: system-under-evaluation
+          values:
+            - values/values_opentelemetry_demo.yaml
+            - ${{ setup.values }}
+  services:
+    jaeger:
+      name: jaeger
+      namespace: system-under-evaluation
+    grafana:
+      name: kube-prometheus-grafana
+      namespace: oxn-external-monitoring
+    prometheus:
+      - { name: prometheus, namespace: system-under-evaluation, target: sue }
+      - { name: kube-prometheus-kube-prome-prometheus, namespace: oxn-external-monitoring, target: oxn }
+  responses:
+    # How many users Locust ran, to check that the load followed the curve
+    - users:
+        type: metric
+        metric_name: sum(locust_users{job="locust-master"})
+        left_window: 420s
+        right_window: 120s
+        step: 30
+        target: oxn
+    # Latency for any threshold later: the share of requests below any bucket edge (5ms ... 10s) for any window
+    - slo_latency_users_buckets_absolute:
+        type: metric
+        metric_name: sum by (le) (locust_request_duration_seconds_bucket{job="locust-master", method!="BROWSER"})
+        left_window: 420s
+        right_window: 120s
+        step: 30
+        target: oxn
+    - slo_latency_frontend_buckets_absolute:
+        type: metric
+        metric_name: sum by (le) (http_server_request_duration_seconds_bucket{job="opentelemetry-demo/frontend"})
+        left_window: 420s
+        right_window: 120s
+        step: 30
+        target: sue
+    # The browser users, per task: duration and failures. Their tasks span many requests, so the SLIs leave them out
+    - browser_task_duration_buckets_absolute:
+        type: metric
+        metric_name: sum by (name, le) (locust_request_duration_seconds_bucket{job="locust-master", method="BROWSER"})
+        left_window: 420s
+        right_window: 120s
+        step: 30
+        target: oxn
+    - energy_kepler_joules_by_container_absolute:
+        type: metric
+        metric_name: sum by (container_name, container_namespace) (label_replace(kepler_container_cpu_joules_total{zone=~"package|dram"} * on(pod_id) group_left(pod_namespace) group by (pod_id, pod_namespace) (kepler_pod_cpu_joules_total{pod_namespace=~"system-under-evaluation"}), "container_namespace", "$1", "pod_namespace", "(.*)"))
+        left_window: 420s
+        right_window: 120s
+        step: 30
+        target: oxn
+    # The node's idle and active power, which carbon_reserved and carbon_work split
+    - node_watts_by_mode:
+        type: metric
+        metric_name: sum by (__name__) ({__name__=~"kepler_node_cpu_(idle|active)_watts", zone=~"package|dram"})
+        left_window: 420s
+        right_window: 120s
+        step: 30
+        target: oxn
+    # The CPU limits in force per container, to check that every setup was resized in place
+    - limits_by_container:
+        type: metric
+        metric_name: sum by (container) (kube_pod_container_resource_limits{namespace="system-under-evaluation", resource="cpu"})
+        left_window: 420s
+        right_window: 120s
+        step: 30
+        target: oxn
+    # The pods of every deployment, to see when the autoscalers of hpa and carbon-hpa add and remove pods
+    - replicas_by_deployment:
+        type: metric
+        metric_name: sum by (deployment) (kube_deployment_status_replicas{namespace="system-under-evaluation"})
+        left_window: 420s
+        right_window: 120s
+        step: 30
+        target: oxn
+    # The calls of every span per service, cumulative, from the span_metrics connector of the collector. Divided by
+    # the requests of Locust, they show whether a setup makes the shop do more work per request, such as more calls to
+    # product-catalog with the Rust recommendation service
+    - span_calls_by_service_absolute:
+        type: metric
+        metric_name: sum by (service_name, span_name, span_kind) (traces_span_metrics_calls_total)
+        left_window: 420s
+        right_window: 120s
+        step: 30
+        target: sue
+    # container!="" leaves out the series of the whole pod, which would count every pod twice
+    - cpu_cores_by_component:
+        type: metric
+        metric_name: sum by (label_app_kubernetes_io_name) (rate(container_cpu_usage_seconds_total{service="kube-prometheus-kube-prome-kubelet", namespace="system-under-evaluation", container!=""}[1m]) * on(pod, namespace) group_left(label_app_kubernetes_io_name) kube_pod_labels{namespace="system-under-evaluation"})
+        left_window: 420s
+        right_window: 120s
+        step: 30
+        target: oxn
+    # Where the SLOs break: the share of CFS periods in which the limit throttled a container. A low mean CPU does not
+    # rule it out, bursty services use up the quota of single 100ms periods
+    - cpu_throttled_ratio_by_container:
+        type: metric
+        metric_name: sum by (container) (rate(container_cpu_cfs_throttled_periods_total{service="kube-prometheus-kube-prome-kubelet", namespace="system-under-evaluation", container!=""}[1m])) / sum by (container) (rate(container_cpu_cfs_periods_total{service="kube-prometheus-kube-prome-kubelet", namespace="system-under-evaluation", container!=""}[1m]))
+        left_window: 420s
+        right_window: 120s
+        step: 30
+        target: oxn
+  slos:
+    files: [slos/shop.yaml]
+    step: 30
+    left_window: 420s
+    right_window: 120s
+  evaluation:
+    window: treatment
+    step: 30
+    left_window: 420s
+    right_window: 120s
+    costs:
+      # What the shop does and what it reserves, in watts: the pods' active power, and the node's idle power times the
+      # shop's share of its CPU by limits, at most all of it
+      - name: energy_total
+        query: &power_total >-
+          sum(rate(kepler_pod_cpu_joules_total{zone=~"package|dram", pod_namespace="system-under-evaluation"}[1m]))
+          + sum(rate(kepler_node_cpu_idle_joules_total{zone=~"package|dram"}[1m]))
+          * clamp_max(sum(kube_pod_container_resource_limits{namespace="system-under-evaluation", resource="cpu"})
+          / sum(kube_node_status_allocatable{resource="cpu"}), 1)
+        target: oxn
+        aggregate: increase
+        gauge: true
+        unit: J
+      - name: carbon_total
+        query: *power_total
+        target: oxn
+        aggregate: carbon
+        gauge: true
+        unit: g
+        intensity: 340
+      # The parts of carbon_total: the work, Kepler's pod energy, and the reservation
+      - name: carbon_work
+        query: sum(kepler_pod_cpu_joules_total{zone=~"package|dram", pod_namespace="system-under-evaluation"})
+        target: oxn
+        aggregate: carbon
+        unit: g
+        intensity: 340
+      - name: carbon_reserved
+        query: >-
+          sum(rate(kepler_node_cpu_idle_joules_total{zone=~"package|dram"}[1m]))
+          * clamp_max(sum(kube_pod_container_resource_limits{namespace="system-under-evaluation", resource="cpu"})
+          / sum(kube_node_status_allocatable{resource="cpu"}), 1)
+        target: oxn
+        aggregate: carbon
+        gauge: true
+        unit: g
+        intensity: 340
+  # The day of the setup replayed over the 60m of the load, one hour of the day in 2m30s, evaluated once per hour of the
+  # day, and a band stays at least 5m. Every setup records it, the carbon-following ones follow its bands
+  carbon:
+    intensity:
+      file: carbon/snapshots_2026-02-10_DE-2025-hourly.csv
+      value_column: "Carbon intensity gCO₂eq/kWh (Life cycle)"
+      start: ${{ setup.day }}
+      length: 24h
+    replay_over: 60m
+    evaluate_every: 2m30s
+    min_hold: 5m
+    bands: [229, 340, 450]
+  treatments:
+    - ${{ implementation.treatments }}
+    - ${{ setup.treatments }}
+  sue:
+    exclude: [loadgenerator]
+    required:
+      - { namespace: system-under-evaluation, name: prometheus }
+  loadgen:
+    image: slof.local/locust-browser:0.1.0
+    run_time: 70m
+    # The shape of locust_daily_shape.py sets the users and the spawn rate, Locust ignores these
+    max_users: 500
+    spawn_rate: 50
+    locust_files:
+      - { path: locust/locust_basic_interaction.py }
+      - { path: locust/locust_otel_demo.py }
+      - { path: locust/locust_daily_shape.py }
+    data_files: [locust/people.json, locust/daily_load.json, locust/pacing.py]
+    target:
+      name: frontend-proxy
+      namespace: system-under-evaluation
+      port: 8080

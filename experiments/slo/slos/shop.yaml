@@ -1,5 +1,5 @@
 # OpenSLO v1 SLOs of the shop, the performance and reliability SLOs of the SLOF thesis (exposé, table 1).
-# slo_k8_baseline.yml references this file. oxn records every query of the SLIs as a response named
+# slo_k8.yml references this file. oxn records every query of the SLIs as a response named
 # sli:<sli>:<role> and stores this file with the experiment, so slof evaluate can read both after the run.
 #
 # Every SLO exists twice: as the users saw the requests (the Locust master, target oxn) and as the frontend served
@@ -16,7 +16,7 @@
 # away, and slof evaluate leaves the step across a drop to the rate around it.
 #
 # The objectives are starting points, not commitments: slof evaluate reports which variants met them, and derives
-# the tightest objectives each variant met as optimized SLOs.
+# the tightest objectives each variant met as refined SLOs.
 apiVersion: openslo/v1
 kind: Service
 metadata: { name: astronomy-shop, displayName: Astronomy shop }

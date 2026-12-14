@@ -1,0 +1,37 @@
+# For the autoscaling setups of slo_k8.yml, applied after values_opentelemetry_demo.yaml.
+#
+# Small pods for an autoscaler to add: the tight limits of slo_k8.yml, about 0.7x the peaks of experiment 1, with the
+# CPU request equal to the limit. A HorizontalPodAutoscaler starts new pods from the template, so their size has to be
+# in the values, not set at runtime. The autoscaler measures the CPU use against the request, so with the request at
+# the limit its target utilization is a share of what a pod may use. One pod is too small for the evening peak on
+# purpose: the autoscaler has to add pods then, and can remove them at night.
+#
+# ad keeps 2 cores, as its Java startup needs 1.1 to 1.6 cores for a minute and timed out at 300m in experiment 3. It
+# uses about 0.02 cores after that, so it never scales. Helm merges the maps, so the memory of the values stays.
+components:
+  ad:
+    resources: { requests: { cpu: "2" }, limits: { cpu: "2" } }
+  cart:
+    resources: { requests: { cpu: 150m }, limits: { cpu: 150m } }
+  checkout:
+    resources: { requests: { cpu: 150m }, limits: { cpu: 150m } }
+  currency:
+    resources: { requests: { cpu: 100m }, limits: { cpu: 100m } }
+  email:
+    resources: { requests: { cpu: 100m }, limits: { cpu: 100m } }
+  frontend:
+    resources: { requests: { cpu: 550m }, limits: { cpu: 550m } }
+  frontend-proxy:
+    resources: { requests: { cpu: 150m }, limits: { cpu: 150m } }
+  image-provider:
+    resources: { requests: { cpu: 100m }, limits: { cpu: 100m } }
+  payment:
+    resources: { requests: { cpu: 100m }, limits: { cpu: 100m } }
+  product-catalog:
+    resources: { requests: { cpu: 1500m }, limits: { cpu: 1500m } }
+  quote:
+    resources: { requests: { cpu: 100m }, limits: { cpu: 100m } }
+  recommendation:
+    resources: { requests: { cpu: 200m }, limits: { cpu: 200m } }
+  shipping:
+    resources: { requests: { cpu: 100m }, limits: { cpu: 100m } }
